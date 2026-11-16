@@ -17,11 +17,15 @@ from src.identity import identity_key
 MARKER = ".usage-ledger-initialized"
 
 
-def fail():
+def fail(code):
+    # Fixed codes only: never log exception text, paths, or environment values.
+    print(json.dumps({"event": "ledger_startup", "result": "refused", "code": code}),
+          file=sys.stderr, flush=True)
     raise SystemExit("Usage ledger unavailable; startup refused.") from None
 
 
-def _run_admin(path: Path, command: str, *, workers_stopped=False, environment=None) -> dict:
+def _run_admin(path: Path, command: str, *, workers_stopped=False, environment=None,
+               failure_code="LEDGER_VALIDATION_FAILED") -> dict:
     argv = [sys.executable, "-B", "-m", "src.usage_admin", "--database", str(path), command]
     if workers_stopped:
         argv.append("--confirm-workers-stopped")
@@ -30,13 +34,13 @@ def _run_admin(path: Path, command: str, *, workers_stopped=False, environment=N
         check=False, capture_output=True, text=True, env=environment,
     )
     if result.returncode != 0:
-        fail()
+        fail(failure_code)
     try:
         status = json.loads(result.stdout)
     except (ValueError, TypeError):
-        fail()
+        fail(failure_code)
     if type(status) is not dict or type(status.get("disabled")) is not bool:
-        fail()
+        fail(failure_code)
     return status
 
 
@@ -48,7 +52,7 @@ def _schema_version(path: Path) -> int:
         finally:
             db.close()
     except (OSError, sqlite3.Error, TypeError):
-        fail()
+        fail("LEDGER_VALIDATION_FAILED")
 
 
 def prepare_ledger(environment=None):
@@ -56,13 +60,23 @@ def prepare_ledger(environment=None):
     raw = env.get("USAGE_LEDGER_PATH", "/var/lib/ai-portfolio-assistant/usage.sqlite3")
     path = Path(raw)
     if not path.is_absolute() or path.name != "usage.sqlite3" or path.is_symlink():
-        fail()
+        fail("LEDGER_PATH_INVALID")
     directory = path.parent
-    if directory.is_symlink() or not directory.is_dir():
-        fail()
+    if directory.is_symlink():
+        fail("MOUNT_PATH_INVALID")
+    try:
+        directory.stat()
+    except FileNotFoundError:
+        fail("MOUNT_DIRECTORY_MISSING")
+    except OSError:
+        fail("MOUNT_DIRECTORY_INACCESSIBLE")
+    if not directory.is_dir():
+        fail("MOUNT_DIRECTORY_INACCESSIBLE")
+    if not os.access(directory, os.W_OK | os.X_OK, effective_ids=True):
+        fail("MOUNT_NOT_WRITABLE_BY_RUNTIME_USER")
     marker = directory / MARKER
     if marker.is_symlink():
-        fail()
+        fail("INITIALIZATION_MARKER_INVALID")
 
     # Prove the actual runtime UID can create SQLite files and sidecars here.
     probe = directory / f".ledger-write-check-{os.getpid()}"
@@ -71,37 +85,42 @@ def prepare_ledger(environment=None):
         os.close(fd)
         probe.unlink()
     except OSError:
-        fail()
+        fail("MOUNT_NOT_WRITABLE_BY_RUNTIME_USER")
 
     bootstrap = env.get("LEDGER_BOOTSTRAP_ONCE", "false")
     if bootstrap not in ("true", "false"):
-        fail()
-    exists = path.exists()
+        fail("BOOTSTRAP_FLAG_INVALID")
+    try:
+        exists = path.exists()
+    except OSError:
+        fail("LEDGER_PATH_INACCESSIBLE")
     sidecars = [Path(str(path) + suffix) for suffix in ("-wal", "-shm", "-journal")]
     if not exists and any(sidecar.exists() or sidecar.is_symlink() for sidecar in sidecars):
-        fail()
+        fail("SQLITE_SIDECAR_WITHOUT_DATABASE")
     if marker.exists() and not exists:
-        fail()
+        fail("LEDGER_MISSING_AFTER_INITIALIZATION")
 
     if not exists:
         if bootstrap != "true":
-            fail()
-        _run_admin(path, "init", environment=env)
+            fail("LEDGER_MISSING_BOOTSTRAP_DISABLED")
+        _run_admin(path, "init", environment=env, failure_code="LEDGER_INITIALIZATION_FAILED")
         # This is a fresh, disabled database and Uvicorn has not started yet.
         # Reuse the operator migrations in order; never run this chain on an
         # existing ledger or on ordinary startup.
         try:
             identity_key(env.get("IP_RATE_HMAC_KEY", ""))
         except ValueError:
-            fail()
+            fail("IP_HMAC_KEY_FORMAT_INVALID")
         for expected_version, migration in enumerate(
                 ("migrate-v2", "migrate-v3", "migrate-v4", "migrate-v5", "migrate-v6"), start=2):
-            _run_admin(path, migration, workers_stopped=True, environment=env)
+            _run_admin(path, migration, workers_stopped=True, environment=env,
+                       failure_code="LEDGER_MIGRATION_FAILED")
             if _schema_version(path) != expected_version:
-                fail()
-    status = _run_admin(path, "status", environment=env)
+                fail("LEDGER_SCHEMA_MISMATCH")
+    status = _run_admin(path, "status", environment=env,
+                        failure_code="LEDGER_VALIDATION_FAILED")
     if _schema_version(path) != 6:
-        fail()
+        fail("LEDGER_SCHEMA_MISMATCH")
 
     if bootstrap == "true" and not marker.exists():
         try:
@@ -116,7 +135,7 @@ def prepare_ledger(environment=None):
             finally:
                 os.close(dirfd)
         except OSError:
-            fail()
+            fail("INITIALIZATION_MARKER_WRITE_FAILED")
     return status
 
 

@@ -1,4 +1,7 @@
 import os
+import contextlib
+import io
+import json
 from pathlib import Path
 import tempfile
 import unittest
@@ -21,6 +24,16 @@ class ContainerLedgerStartupTests(unittest.TestCase):
         os.chmod(self.directory, 0o700)
         self.temp.cleanup()
 
+    def assert_startup_code(self, code, environment=None):
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
+            prepare_ledger(self.environment if environment is None else environment)
+        event = json.loads(output.getvalue())
+        self.assertEqual(set(event), {"event", "result", "code"})
+        self.assertEqual(event["code"], code)
+        self.assertEqual(event["event"], "ledger_startup")
+        return event
+
     def test_explicit_bootstrap_creates_disabled_schema_and_marker(self):
         self.environment["LEDGER_BOOTSTRAP_ONCE"] = "true"
         result = prepare_ledger(self.environment)
@@ -35,9 +48,25 @@ class ContainerLedgerStartupTests(unittest.TestCase):
         self.assertEqual(admin_main(["--database", str(self.database), "status"]), 0)
 
     def test_missing_without_authorization_fails(self):
-        with self.assertRaises(SystemExit):
-            prepare_ledger(self.environment)
+        self.assert_startup_code("LEDGER_MISSING_BOOTSTRAP_DISABLED")
         self.assertFalse(self.database.exists())
+
+    def test_missing_mount_is_distinguished(self):
+        self.assert_startup_code("MOUNT_DIRECTORY_MISSING", {
+            "USAGE_LEDGER_PATH": str(self.directory / "absent" / "usage.sqlite3"),
+            "LEDGER_BOOTSTRAP_ONCE": "true",
+        })
+
+    def test_invalid_path_is_distinguished(self):
+        self.assert_startup_code("LEDGER_PATH_INVALID", {
+            "USAGE_LEDGER_PATH": "relative/usage.sqlite3", "LEDGER_BOOTSTRAP_ONCE": "true",
+        })
+
+    def test_invalid_ip_key_has_fixed_diagnostic(self):
+        self.environment["LEDGER_BOOTSTRAP_ONCE"] = "true"
+        self.environment["IP_RATE_HMAC_KEY"] = "DO_NOT_LOG-this-invalid-secret"
+        event = self.assert_startup_code("IP_HMAC_KEY_FORMAT_INVALID")
+        self.assertNotIn("DO_NOT_LOG", json.dumps(event))
 
     def test_existing_database_validates_with_either_flag_without_reset(self):
         self.environment["LEDGER_BOOTSTRAP_ONCE"] = "true"
@@ -104,9 +133,16 @@ class ContainerLedgerStartupTests(unittest.TestCase):
     def test_stale_sidecars_prevent_empty_database_initialization(self):
         (self.directory / "usage.sqlite3-wal").write_bytes(b"stale")
         self.environment["LEDGER_BOOTSTRAP_ONCE"] = "true"
-        with self.assertRaises(SystemExit):
-            prepare_ledger(self.environment)
+        self.assert_startup_code("SQLITE_SIDECAR_WITHOUT_DATABASE")
         self.assertFalse(self.database.exists())
+
+    def test_corrupt_ledger_uses_validation_category(self):
+        self.database.write_bytes(b"private-ledger-bytes")
+        output = io.StringIO()
+        with contextlib.redirect_stderr(output), self.assertRaises(SystemExit):
+            prepare_ledger(self.environment)
+        self.assertEqual(json.loads(output.getvalue())["code"], "LEDGER_VALIDATION_FAILED")
+        self.assertNotIn("private-ledger-bytes", output.getvalue())
 
     def test_initialization_flag_must_be_exact(self):
         self.environment["LEDGER_BOOTSTRAP_ONCE"] = "True"
