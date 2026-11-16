@@ -14,7 +14,8 @@ class ContainerLedgerStartupTests(unittest.TestCase):
         self.directory = Path(self.temp.name) / "disk"
         self.directory.mkdir()
         self.database = self.directory / "usage.sqlite3"
-        self.environment = {"USAGE_LEDGER_PATH": str(self.database), "LEDGER_BOOTSTRAP_ONCE": "false"}
+        self.environment = {"USAGE_LEDGER_PATH": str(self.database), "LEDGER_BOOTSTRAP_ONCE": "false",
+                           "IP_RATE_HMAC_KEY": "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"}
 
     def tearDown(self):
         os.chmod(self.directory, 0o700)
@@ -25,6 +26,11 @@ class ContainerLedgerStartupTests(unittest.TestCase):
         result = prepare_ledger(self.environment)
         self.assertTrue(result["disabled"])
         self.assertTrue(self.database.is_file())
+        import sqlite3
+        with sqlite3.connect(f"file:{self.database}?mode=ro", uri=True) as db:
+            self.assertEqual(db.execute("PRAGMA user_version").fetchone()[0], 6)
+            self.assertEqual(db.execute("SELECT disabled FROM control WHERE id=1").fetchone()[0], 1)
+            self.assertEqual(db.execute("SELECT disabled FROM issuance_control WHERE id=1").fetchone()[0], 1)
         self.assertEqual((self.directory / ".usage-ledger-initialized").read_text(), "schema-validated\n")
         self.assertEqual(admin_main(["--database", str(self.database), "status"]), 0)
 
@@ -43,6 +49,19 @@ class ContainerLedgerStartupTests(unittest.TestCase):
         self.environment["LEDGER_BOOTSTRAP_ONCE"] = "true"
         self.assertTrue(prepare_ledger(self.environment)["disabled"])
         self.assertEqual(before, self.database.read_bytes())
+
+    def test_schema_one_to_five_are_rejected_on_normal_startup(self):
+        import sqlite3
+        self.environment["LEDGER_BOOTSTRAP_ONCE"] = "true"
+        prepare_ledger(self.environment)
+        for version in range(1, 6):
+            with sqlite3.connect(self.database) as db:
+                db.execute(f"PRAGMA user_version={version}")
+            self.environment["LEDGER_BOOTSTRAP_ONCE"] = "false"
+            with self.assertRaises(SystemExit):
+                prepare_ledger(self.environment)
+        with sqlite3.connect(self.database) as db:
+            db.execute("PRAGMA user_version=6")
 
     def test_marker_prevents_recreation_after_database_loss(self):
         self.environment["LEDGER_BOOTSTRAP_ONCE"] = "true"

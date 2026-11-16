@@ -5,6 +5,13 @@ import os
 from pathlib import Path
 import subprocess
 import sys
+import sqlite3
+
+ROOT = Path(__file__).resolve().parents[1]
+if str(ROOT) not in sys.path:
+    sys.path.insert(0, str(ROOT))
+
+from src.identity import identity_key
 
 
 MARKER = ".usage-ledger-initialized"
@@ -14,10 +21,13 @@ def fail():
     raise SystemExit("Usage ledger unavailable; startup refused.") from None
 
 
-def _run_admin(path: Path, command: str) -> dict:
+def _run_admin(path: Path, command: str, *, workers_stopped=False, environment=None) -> dict:
+    argv = [sys.executable, "-B", "-m", "src.usage_admin", "--database", str(path), command]
+    if workers_stopped:
+        argv.append("--confirm-workers-stopped")
     result = subprocess.run(
-        [sys.executable, "-B", "-m", "src.usage_admin", "--database", str(path), command],
-        check=False, capture_output=True, text=True,
+        argv,
+        check=False, capture_output=True, text=True, env=environment,
     )
     if result.returncode != 0:
         fail()
@@ -28,6 +38,17 @@ def _run_admin(path: Path, command: str) -> dict:
     if type(status) is not dict or type(status.get("disabled")) is not bool:
         fail()
     return status
+
+
+def _schema_version(path: Path) -> int:
+    try:
+        db = sqlite3.connect(path.as_uri() + "?mode=ro", uri=True, timeout=0.25)
+        try:
+            return db.execute("PRAGMA user_version").fetchone()[0]
+        finally:
+            db.close()
+    except (OSError, sqlite3.Error, TypeError):
+        fail()
 
 
 def prepare_ledger(environment=None):
@@ -65,8 +86,22 @@ def prepare_ledger(environment=None):
     if not exists:
         if bootstrap != "true":
             fail()
-        _run_admin(path, "init")
-    status = _run_admin(path, "status")
+        _run_admin(path, "init", environment=env)
+        # This is a fresh, disabled database and Uvicorn has not started yet.
+        # Reuse the operator migrations in order; never run this chain on an
+        # existing ledger or on ordinary startup.
+        try:
+            identity_key(env.get("IP_RATE_HMAC_KEY", ""))
+        except ValueError:
+            fail()
+        for expected_version, migration in enumerate(
+                ("migrate-v2", "migrate-v3", "migrate-v4", "migrate-v5", "migrate-v6"), start=2):
+            _run_admin(path, migration, workers_stopped=True, environment=env)
+            if _schema_version(path) != expected_version:
+                fail()
+    status = _run_admin(path, "status", environment=env)
+    if _schema_version(path) != 6:
+        fail()
 
     if bootstrap == "true" and not marker.exists():
         try:
