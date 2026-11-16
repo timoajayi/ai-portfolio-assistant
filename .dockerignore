@@ -35,6 +35,9 @@ src/**
 !src/authenticated_session_chat.py
 !src/session_chat_http.py
 !src/production_chat.py
+!scripts/
+scripts/**
+!scripts/container_start.py
 !data/
 data/**
 !data/portfolio.md

@@ -15,6 +15,7 @@ from src.index_store import load_index
 
 
 RUNTIME_FILES = (
+    "scripts/container_start.py",
     "src/__init__.py", "src/api.py", "src/chunking.py", "src/config.py",
     "src/diagnostics.py", "src/embeddings.py", "src/index_store.py",
     "src/knowledge.py", "src/provider.py", "src/query_expansion.py",

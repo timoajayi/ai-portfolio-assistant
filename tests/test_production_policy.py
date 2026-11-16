@@ -171,14 +171,18 @@ class ProductionPolicyTests(OfflineTestCase):
         docker=Path('Dockerfile').read_text()
         self.assertIn('BACKEND_DEPLOYMENT_POLICY=production',docker)
         self.assertIn('LEGACY_CHAT_ENABLED=false',docker)
-        self.assertIn('--no-proxy-headers',docker)
+        startup=Path('scripts/container_start.py').read_text()
+        self.assertIn('--no-proxy-headers',startup)
+        self.assertIn('"--workers", "1"',startup)
         self.assertIn('USER 10001:10001',docker)
         copied=set(re.findall(r'src/[a-z_]+\.py',docker))
-        self.assertEqual(copied,set(RUNTIME_FILES))
+        self.assertEqual(copied,{name for name in RUNTIME_FILES if name.startswith('src/')})
+        self.assertIn('scripts/container_start.py',RUNTIME_FILES)
+        self.assertIn('scripts/container_start.py',docker)
         # Every required module must also survive the deny-by-default context filter.
         rules = Path('.dockerignore').read_text().splitlines()
         exceptions = {line[1:] for line in rules if line.startswith('!src/')}
-        self.assertEqual(exceptions, set(RUNTIME_FILES) | {'src/'})
+        self.assertEqual(exceptions, {name for name in RUNTIME_FILES if name.startswith('src/')} | {'src/'})
         self.assertNotIn('!src/local_development.py', rules)
         self.no_work()
 

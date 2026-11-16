@@ -42,6 +42,7 @@ COPY --chmod=0444 src/__init__.py src/api.py src/chunking.py src/config.py \
     src/gateway_replay.py src/authenticated_session_chat.py src/session_chat_http.py src/production_chat.py ./src/
 COPY --chmod=0444 data/portfolio.md ./data/portfolio.md
 COPY --chmod=0444 data/index/portfolio.json ./data/index/portfolio.json
+COPY --chmod=0555 scripts/container_start.py ./scripts/container_start.py
 # Validate release bytes and source/index compatibility without a network or API key.
 RUN --network=none chmod 0555 /app/src /app/data /app/data/index && \
     sha256sum --check release.sha256 && \
@@ -51,4 +52,4 @@ EXPOSE 8080
 STOPSIGNAL SIGTERM
 HEALTHCHECK --interval=30s --timeout=5s --start-period=15s --retries=3 \
     CMD ["/app/.venv/bin/python", "-B", "-c", "import http.client, os; c = http.client.HTTPConnection('127.0.0.1', int(os.environ.get('PORT', '8080')), timeout=2); c.request('GET', '/ready'); r = c.getresponse(); status = r.status; r.read(); c.close(); raise SystemExit(0 if status == 200 else 1)"]
-CMD ["/bin/sh", "-c", "exec uvicorn src.api:app --host 0.0.0.0 --port \"${PORT:-8080}\" --workers 1 --no-proxy-headers"]
+CMD ["/app/.venv/bin/python", "-B", "/app/scripts/container_start.py"]
