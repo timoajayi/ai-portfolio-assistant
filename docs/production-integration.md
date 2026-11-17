@@ -77,3 +77,27 @@ Offline tests use synthetic credentials, mocked verification/Gemini and disposab
 SQLite. Production composition tests cover startup, config failure, replay, invalid
 assertions/session/scope, limits and ignoring conflicting Render forwarding metadata.
 The existing local HTTPS regression suite remains required and unchanged.
+
+## One-time interrupted-bootstrap recovery
+
+The container entrypoint initializes a missing ledger only when
+`LEDGER_BOOTSTRAP_ONCE=true`. If that first bootstrap is interrupted after one or
+more schema migrations, the database can remain at schema 1–5. With the flag still
+explicitly true and no initialization marker, startup may recover only a fully
+validated, supported, emergency-disabled schema 1–5 ledger. It snapshots the
+database using SQLite's backup API, migrates a separate working copy with the
+existing operator migrations, validates schema 6 and the disabled controls, then
+atomically replaces the live database. The original consistent snapshot is retained
+as `usage.sqlite3.recovery-backup` on the persistent disk. The snapshot is never
+overwritten. A failed migration leaves the original database unchanged; leftover
+recovery work files or conflicting state refuse startup for operator review. The
+disk needs temporary capacity for the original plus a backup and working copy;
+insufficient space fails closed without replacing the original.
+
+A marker-present older ledger, enabled ledger, invalid/unsupported ledger, SQLite
+sidecars, invalid IP HMAC key, or missing bootstrap authorization is never migrated.
+Normal startup of a schema-6 ledger does not migrate it. Keep the one-instance,
+one-worker maintenance condition in force during this explicit recovery. Remove
+`LEDGER_BOOTSTRAP_ONCE` (or set it to `false`) after successful initialization and
+verify the retained backup through the approved private backup process before any
+future maintenance; never remove or replace the live database to trigger bootstrap.

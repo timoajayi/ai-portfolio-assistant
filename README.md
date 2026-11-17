@@ -1042,7 +1042,13 @@ a shared transactional database/admission service and coordinated recovery;
 otherwise global limits multiply. Old backups, deleted storage, forward clock
 changes, operator mistakes and host/root compromise remain risks. A restored or
 replaced ledger needs reconciliation before paid work is enabled. Schema upgrades
-require explicit operator-reviewed migration; runtime never repairs or migrates.
+require explicit operator-reviewed migration. Normal startup never repairs or
+migrates. The sole startup exception is the explicit one-time
+`LEDGER_BOOTSTRAP_ONCE=true` recovery described in
+[`production-integration.md`](docs/production-integration.md): it applies only to
+a fully validated, emergency-disabled, unmarked schema 1–5 ledger, migrates a
+consistent working copy, retains the original snapshot, and fails closed on any
+ambiguous state.
 
 ### Version 2 migration and internal session storage
 
@@ -2036,9 +2042,11 @@ shutdown and provider guards remain separate requirements.
 The explicit local operator command is `migrate-v6` with
 `--confirm-workers-stopped`, after disabling paid usage, independently confirming
 all workers stopped, validating host time and taking a consistent private backup.
-No constructor, startup or HTTP request migrates storage. Initialization remains
-version 1; existing operations support their previous versions and validated
-version 6. There is no automatic repair, refund or replay cleanup.
+No constructor or HTTP request migrates storage; ordinary startup does not migrate
+either. Initialization remains version 1; existing operations support their
+previous versions and validated version 6. The only startup migration exception is
+the narrowly gated, backup-preserving interrupted-bootstrap recovery documented
+above. There is no automatic repair, refund or replay cleanup.
 
 See [gateway replay and version 6 migration](docs/gateway-replay-v6.md) for the
 schema, exact digest, prerequisites, failure/rollback procedure, clock assumptions,
