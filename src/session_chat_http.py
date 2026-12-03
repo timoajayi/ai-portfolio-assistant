@@ -90,11 +90,13 @@ class SessionChatHTTPAdapter:
             headers.append((pair[0].lower(), pair[1]))
         if sum(len(k)+len(v) for k,v in headers) > 8192:
             raise Rejected(400)
-        # Render adds X-Forwarded-For for the gateway connection. Under the
-        # explicitly composed Render/Vercel policy it is transport metadata,
-        # discarded AFTER original header bounds/validation, never IP evidence.
+        # Render's public ingress may add X-Forwarded-For, CF-Connecting-IP,
+        # and True-Client-IP for the gateway connection. Under the explicitly
+        # composed Render/Vercel policy these are transport metadata, discarded
+        # AFTER original header bounds/validation and never used as IP evidence.
         if render_transport:
-            headers = [(k, v) for k, v in headers if k != b'x-forwarded-for']
+            render_ip_headers = {b'x-forwarded-for', b'cf-connecting-ip', b'true-client-ip'}
+            headers = [(k, v) for k, v in headers if k not in render_ip_headers]
         def values(name):return [v for k,v in headers if k == name]
         if values(b'origin') or any(values(k) for k in (b'x-forwarded-for', b'x-real-ip', b'cf-connecting-ip',
                                                      b'forwarded', b'x-identity-digest', b'x-visitor-ip')):

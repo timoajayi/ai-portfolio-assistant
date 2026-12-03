@@ -79,10 +79,19 @@ class ProductionCompositionTests(HTTPFixture):
         import sqlite3
         from src.identity import TrustedIP
         self.install()
-        # Even a conflicting transport header never replaces the signed visitor.
+        # Render's public ingress may add these visitor-IP headers. They are
+        # discarded as transport metadata; only the signed gateway identity is
+        # used for admission/accounting.
         headers = self.headers(self.proof(ip_source=POLICY))
         headers.append(('X-Forwarded-For', '198.51.100.99, 198.51.100.100'))
-        self.assertEqual(self.post(headers=headers).status_code, 200)
+        headers.append(('CF-Connecting-IP', '198.51.100.101'))
+        headers.append(('True-Client-IP', '198.51.100.102'))
+        headers.append(('CF-Ray', 'offline-proxy-fixture'))
+        response = self.post(headers=headers)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json(), {'answer': 'Offline test answer.'})
+        prompt = self.models.generate_content.call_args.kwargs['contents']
+        self.assertIn('BundesHost is an end-to-end tourism forecasting platform', prompt)
         with sqlite3.connect(self.usage_path) as db:
             rows = db.execute('SELECT identity FROM ip_events').fetchall()
         self.assertEqual(rows, [(TrustedIP('192.0.2.10').digest(self.key),)])
