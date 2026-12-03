@@ -112,8 +112,8 @@ class TrustedIdentityResolver(ABC):
         return result
 
 
-def _reject(status):
-    return SessionChatResult(status, {'detail': ERROR_DETAIL}, {'cache-control': 'no-store'})
+def _reject(status, diagnostic_code=None):
+    return SessionChatResult(status, {'detail': ERROR_DETAIL}, {'cache-control': 'no-store'}, diagnostic_code)
 
 
 class AuthenticatedSessionChatService:
@@ -170,7 +170,7 @@ class AuthenticatedSessionChatService:
         if actor.credential_id != self._authority.credential_id:
             return _reject(401)
         if any(k == b'origin' for k, _ in headers):
-            return _reject(403)
+            return _reject(403, 'forbidden_request_headers')
         content = [v for k, v in headers if k == b'content-type']
         encoding = [v for k, v in headers if k == b'content-encoding']
         if (content != [b'application/json'] or encoding not in ([], [b'identity'])):
@@ -189,7 +189,7 @@ class AuthenticatedSessionChatService:
         if ((actor.credential_id, actor.capability, verified.issuer, verified.audience, verified.ip_source) !=
                 (authority.credential_id, authority.capability, authority.issuer, authority.audience, authority.ingress_policy)
                 or verified.key_id not in authority.signing_key_ids):
-            return _reject(403)
+            return _reject(403, 'gateway_authority_mismatch')
         diagnostics.check()
         self._replay.claim(verified)
         diagnostics.check()
@@ -252,14 +252,21 @@ class AuthenticatedSessionChatService:
             except AuthorizationError as error:
                 return _reject(error.status)
             except InvalidAssertion:
-                return _reject(403)
+                return _reject(403, 'assertion_verification_or_binding_failed')
             except IdentityResolutionError:
-                return _reject(403)
+                return _reject(403, 'trusted_visitor_identity_rejected')
             except ChatDeadlineExceeded:
                 return _reject(504)
             except Exception as error:
                 from src.usage import UsageDenied
-                return _reject(error.status if isinstance(error, UsageDenied) else 500)
+                if isinstance(error, UsageDenied):
+                    reason_code = None
+                    if error.status == 403:
+                        reason_code = ('replay_rejected' if error.category == 'assertion_replay'
+                                       else 'assertion_verification_or_binding_failed'
+                                       if error.category == 'assertion_invalid' else None)
+                    return _reject(error.status, reason_code)
+                return _reject(500)
 
         task = asyncio.create_task(execute())
         self.tasks.add(task)

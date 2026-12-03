@@ -48,6 +48,16 @@ class HTTPFixture(IntegrationFixture):
         self.no_provider()
         return result
 
+    def assert_forbidden_diagnostic(self, reason_code, *sensitive_values):
+        events=[json.loads(call.args[0]) for call in self.logs.call_args_list
+                if json.loads(call.args[0]).get('event')=='session_chat_rejected']
+        self.assertEqual(len(events),1)
+        self.assertEqual(events[0],{'event':'session_chat_rejected','status':403,'reason_code':reason_code})
+        serialized=json.dumps(events[0])
+        for value in sensitive_values:
+            if value:
+                self.assertNotIn(value,serialized)
+
     async def asgi_request(self,*,parts=None,headers=None,path=PATH,method='POST',query=b'',raw_path=None):
         headers=self.headers() if headers is None else headers
         scope={'type':'http','method':method,'path':path,'raw_path':path.encode() if raw_path is None else raw_path,
@@ -171,17 +181,85 @@ class SessionChatHTTPSecurityTests(HTTPFixture):
 
     def test_missing_duplicate_or_malformed_assertion(self):
         valid=self.headers()
-        for headers in ([h for h in valid if h[0]!='X-Portfolio-Gateway-Assertion'], [*valid,valid[2]],
-                        self.headers(proof='invalid'),self.headers(proof='X'*2049)):
+        cases=([h for h in valid if h[0]!='X-Portfolio-Gateway-Assertion'], [*valid,valid[2]],
+               self.headers(proof='bad assertion'),self.headers(proof='X'*2049))
+        for headers in cases:
+            self.logs.reset_mock()
             self.reject_http(403,headers=headers)
+            self.assert_forbidden_diagnostic('invalid_assertion_header',self.raw,'c'*43,'i'*43)
         self.assertEqual(self.claims(),0)
+
+    def test_forbidden_headers_emit_one_static_diagnostic(self):
+        self.logs.reset_mock()
+        secret_header_value='203.0.113.99'
+        self.reject_http(403,headers=[*self.headers(),('X-Real-IP',secret_header_value)])
+        self.assert_forbidden_diagnostic('forbidden_request_headers',secret_header_value,self.raw,'c'*43,'i'*43,
+                                         self.body.decode())
+
+    def test_assertion_binding_failure_emits_one_static_diagnostic(self):
+        proof=self.proof()
+        header,payload,_signature=proof.split('.')
+        tampered=header+'.'+payload+'.'+b64(b'X'*32)
+        self.logs.reset_mock()
+        self.reject_http(403,proof=tampered)
+        self.assert_forbidden_diagnostic('assertion_verification_or_binding_failed',proof,tampered,self.raw,
+                                         'c'*43,'i'*43,self.body.decode(),'192.0.2.10')
+
+    def test_gateway_authority_mismatch_emits_one_static_diagnostic(self):
+        self.pipeline._authority=replace(self.authority,issuer='different-gateway')
+        self.logs.reset_mock()
+        proof=self.proof()
+        self.reject_http(403,proof=proof)
+        self.assert_forbidden_diagnostic('gateway_authority_mismatch',proof,self.raw,'c'*43,'i'*43,
+                                         self.body.decode(),'192.0.2.10')
+
+    def test_replay_rejection_emits_one_static_diagnostic(self):
+        proof=self.proof()
+        self.assertEqual(self.post(proof=proof).status_code,200)
+        self.models.reset_mock()
+        self.client_factory.reset_mock()
+        self.logs.reset_mock()
+        self.reject_http(403,proof=proof)
+        self.assert_forbidden_diagnostic('replay_rejected',proof,self.raw,'c'*43,'i'*43,
+                                         self.body.decode(),'192.0.2.10')
+
+    def test_trusted_identity_rejection_emits_one_static_diagnostic(self):
+        self.resolver.address='192.0.2.77'
+        proof=self.proof()
+        self.logs.reset_mock()
+        self.reject_http(403,proof=proof)
+        self.assert_forbidden_diagnostic('trusted_visitor_identity_rejected',proof,self.raw,'c'*43,'i'*43,
+                                         self.body.decode(),'192.0.2.10','192.0.2.77')
+
+    def test_authorization_status_and_success_behavior_are_unchanged(self):
+        self.logs.reset_mock()
+        self.reject_http(401,headers=self.headers(token='w'*43))
+        self.assertFalse(any(json.loads(call.args[0]).get('event')=='session_chat_rejected'
+                             for call in self.logs.call_args_list))
+        self.logs.reset_mock()
+        response=self.post()
+        self.assertEqual(response.status_code,200)
+        self.assertEqual(response.json(),{'answer':'Offline test answer.'})
+        self.assertFalse(any(json.loads(call.args[0]).get('event')=='session_chat_rejected'
+                             for call in self.logs.call_args_list))
+        self.assertEqual(self.claims(),1)
 
     def test_invalid_signature_and_body_or_session_bindings(self):
         proof=self.proof()
         h,p,s=proof.split('.')
-        self.reject_http(403,proof=h+'.'+p+'.'+b64(b'X'*32))
+        invalid_signature=h+'.'+p+'.'+b64(b'X'*32)
+        self.logs.reset_mock()
+        self.reject_http(403,proof=invalid_signature)
+        self.assert_forbidden_diagnostic('assertion_verification_or_binding_failed',proof,invalid_signature,
+                                         self.raw,'c'*43,'i'*43,self.body.decode(),'192.0.2.10')
+        self.logs.reset_mock()
         self.reject_http(403,proof=proof,body=self.body+b' ')
+        self.assert_forbidden_diagnostic('assertion_verification_or_binding_failed',proof,self.raw,
+                                         'c'*43,'i'*43,self.body.decode(),'192.0.2.10')
+        self.logs.reset_mock()
         self.reject_http(403,headers=self.headers(proof=proof,session=b64(b'X'*32)))
+        self.assert_forbidden_diagnostic('assertion_verification_or_binding_failed',proof,self.raw,
+                                         'c'*43,'i'*43,self.body.decode(),'192.0.2.10')
         self.assertEqual(self.claims(),0)
 
     def test_missing_duplicate_and_noncanonical_session_header(self):

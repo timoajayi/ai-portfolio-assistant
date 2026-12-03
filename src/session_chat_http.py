@@ -1,5 +1,6 @@
 """Disabled-by-default ASGI adapter, outside CORS/routing. No ingress defaults."""
 import asyncio
+import json
 import posixpath
 import re
 from threading import BoundedSemaphore
@@ -13,12 +14,25 @@ from src.authenticated_session_chat import AuthenticatedSessionChatService
 from src.diagnostics import ChatDiagnostics, ChatDeadlineExceeded
 from src.gateway_assertions import AssertionError as InvalidAssertion, _b64, PATH
 from src.provider import ERROR_DETAIL
+from src.reliability import logger
 from src.session_chat import validate_chat_body
 
 
+_FORBIDDEN_REASONS = frozenset({
+    'forbidden_request_headers',
+    'invalid_assertion_header',
+    'assertion_verification_or_binding_failed',
+    'gateway_authority_mismatch',
+    'replay_rejected',
+    'trusted_visitor_identity_rejected',
+    'unclassified_forbidden',
+})
+
+
 class Rejected(Exception):
-    def __init__(self, status):
+    def __init__(self, status, reason_code=None):
         self.status = status
+        self.reason_code = reason_code
         super().__init__('Internal chat unavailable.')
 
 
@@ -84,7 +98,7 @@ class SessionChatHTTPAdapter:
         def values(name):return [v for k,v in headers if k == name]
         if values(b'origin') or any(values(k) for k in (b'x-forwarded-for', b'x-real-ip', b'cf-connecting-ip',
                                                      b'forwarded', b'x-identity-digest', b'x-visitor-ip')):
-            raise Rejected(403)
+            raise Rejected(403, 'forbidden_request_headers')
         if values(b'content-type') != [b'application/json'] or values(b'content-encoding') not in ([],[b'identity']):
             raise Rejected(415)
         lengths, transfers = values(b'content-length'), values(b'transfer-encoding')
@@ -105,13 +119,13 @@ class SessionChatHTTPAdapter:
             if len(session)!=43 or len(_b64(session,32))!=32:raise InvalidAssertion()
         except (UnicodeError,InvalidAssertion):
             raise Rejected(401) from None
-        if len(assertions)!=1:raise Rejected(403)
+        if len(assertions)!=1:raise Rejected(403, 'invalid_assertion_header')
         try:
             assertion=assertions[0].decode('ascii')
         except UnicodeError:
-            raise Rejected(403) from None
+            raise Rejected(403, 'invalid_assertion_header') from None
         if not 1<=len(assertion)<=2048 or any(c.isspace() for c in assertion):
-            raise Rejected(403)
+            raise Rejected(403, 'invalid_assertion_header')
         return headers,length,assertion
 
     async def __call__(self, scope, receive, send):
@@ -121,17 +135,27 @@ class SessionChatHTTPAdapter:
             return
         diagnostics=ChatDiagnostics(started,self._controls.settings.chat_deadline_seconds)
         acquired=False
-        async def respond(status, body=None, extra=None):
+        async def respond(status, body=None, extra=None, reason_code=None):
             headers={'Cache-Control':'no-store'}
             if status==401:headers['WWW-Authenticate']='Bearer'
             if extra:
                 retry=extra.get('retry-after')
                 if type(retry) is str and re.fullmatch(r'[0-9]{1,5}',retry):headers['Retry-After']=retry
             response=JSONResponse(body if body is not None else {'detail':ERROR_DETAIL},status_code=status,headers=headers)
+            response_status=status
             if len(response.body)>65536:
+                response_status=502
                 response=JSONResponse({'detail':ERROR_DETAIL},status_code=502,headers={'Cache-Control':'no-store'})
             if status!=504 and time.monotonic()>=diagnostics.deadline:
+                response_status=504
                 response=JSONResponse({'detail':ERROR_DETAIL},status_code=504,headers={'Cache-Control':'no-store'})
+            if response_status == 403:
+                code = reason_code if reason_code in _FORBIDDEN_REASONS else 'unclassified_forbidden'
+                logger.info(json.dumps({
+                    'event': 'session_chat_rejected',
+                    'status': 403,
+                    'reason_code': code,
+                }))
             await response(scope,receive,send)
         try:
             if self._controls.settings.session_chat_http_enabled is not True:
@@ -190,11 +214,12 @@ class SessionChatHTTPAdapter:
             if result.status==200 and (type(result.body) is not dict or set(result.body)!={'answer'}
                                        or type(result.body['answer']) is not str):
                 raise Rejected(502)
-            await respond(result.status,result.body if result.status==200 else None,result.headers)
+            await respond(result.status,result.body if result.status==200 else None,result.headers,
+                          reason_code=getattr(result, 'diagnostic_code', None))
         except AuthorizationError as error:
             await respond(error.status)
         except Rejected as error:
-            await respond(error.status)
+            await respond(error.status, reason_code=error.reason_code)
         except ChatDeadlineExceeded:
             await respond(504)
         except asyncio.CancelledError:

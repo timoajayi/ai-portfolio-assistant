@@ -24,6 +24,7 @@ class SessionChatResult:
     status: int
     body: dict
     headers: dict
+    diagnostic_code: str | None = None
 
 
 def _object(pairs):
@@ -53,8 +54,8 @@ class SessionChatService:
         self.request_model, self.worker = request_model, worker
 
     async def run(self, gateway_scope, chunks, *, identity=None, principal=None, diagnostics=None):
-        def reject(status, detail=ERROR_DETAIL):
-            return SessionChatResult(status, {'detail': detail}, {'cache-control': 'no-store'})
+        def reject(status, detail=ERROR_DETAIL, diagnostic_code=None):
+            return SessionChatResult(status, {'detail': detail}, {'cache-control': 'no-store'}, diagnostic_code)
         if (self.settings.session_chat_enabled is not True or self.settings.staging_auth_enabled is not True
                 or self.settings.session_admission_enabled is not True or self.settings.ip_admission_enabled is not True
                 or self.controls.settings != self.settings):
@@ -83,7 +84,7 @@ class SessionChatService:
             return reject(405)
         headers = gateway_scope.get('headers', [])
         if gateway_scope.get('query_string') or any(k.lower() == b'origin' for k, _ in headers):
-            return reject(403)
+            return reject(403, diagnostic_code='forbidden_request_headers')
         types = [v for k, v in headers if k.lower() == b'content-type']
         encodings = [v for k, v in headers if k.lower() == b'content-encoding']
         if (len(types) != 1 or types[0].split(b';')[0].strip().lower() != b'application/json'
