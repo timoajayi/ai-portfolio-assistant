@@ -39,6 +39,7 @@ class SDKGenerationLifecycleTests(OfflineTestCase):
 
         def factory(**kwargs):
             options = kwargs["http_options"]
+            self.assertIs(kwargs.get("vertexai"), False)
             self.assertEqual(options.retry_options.attempts, 1)
             if options.timeout == 10000:
                 return self.provider  # Query embedding remains a separate operation.
@@ -52,7 +53,9 @@ class SDKGenerationLifecycleTests(OfflineTestCase):
             return client
 
         self.client_factory.side_effect = factory
-        with patch("src.reliability.logger.info") as info, TestClient(api.app, headers=self.authorize_legacy_staging(api)) as client:
+        with patch("src.reliability.logger.info") as info, \
+             patch("src.reliability.logger.warning") as warning, \
+             TestClient(api.app, headers=self.authorize_legacy_staging(api)) as client:
             response = client.post("/chat", json={"message": "What is BundesHost?"})
         self.assertEqual(response.status_code, expected_status)
         self.assertEqual(response.json(), {"answer": private} if expected_status == 200 else {
@@ -80,6 +83,19 @@ class SDKGenerationLifecycleTests(OfflineTestCase):
         self.assertEqual(record["status"], expected_status)
         if upstream_status == 200:
             self.assertEqual(record["generation"]["finish_reason"], reason)
+            warning.assert_not_called()
+        else:
+            warning.assert_called_once()
+            diagnostic = json.loads(warning.call_args.args[0])
+            self.assertEqual(diagnostic, {
+                'upstream_http_status': upstream_status,
+                'sdk_status': None,
+                'exception_class': 'ServerError' if upstream_status >= 500 else 'ClientError',
+                'operation': 'generation', 'api_mode': 'developer',
+                'rejection_reason': None, 'model': 'gemini-3.8-flash',
+                'generation_config': {'max_output_tokens': 1024, 'thinking_level': 'LOW',
+                                      'automatic_continuation': False, 'temperature': None},
+            })
         serialized = json.dumps(record)
         for sensitive in (private, "What is BundesHost?", "Retrieved portfolio context",
                           "offline-test-key-not-a-secret", "continuationToken"):
@@ -94,6 +110,12 @@ class SDKGenerationLifecycleTests(OfflineTestCase):
 
     def test_stop_is_successful_with_one_http_request(self):
         self.exercise("STOP")
+
+    def test_sdk_environment_cannot_redirect_generation_from_developer_api(self):
+        with patch.dict(os.environ, {
+            'GOOGLE_GENAI_USE_ENTERPRISE': 'true', 'GOOGLE_GENAI_USE_VERTEXAI': 'true',
+        }):
+            self.exercise('STOP')
 
     def test_max_tokens_is_rejected_with_one_http_request(self):
         record = self.exercise("MAX_TOKENS", expected_status=502)

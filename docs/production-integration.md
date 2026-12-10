@@ -78,6 +78,47 @@ SQLite. Production composition tests cover startup, config failure, replay, inva
 assertions/session/scope, limits and ignoring conflicting Render forwarding metadata.
 The existing local HTTPS regression suite remains required and unchanged.
 
+## Controlled operator-only generation verification
+
+Generation failures emit a `portfolio.api` warning containing only the upstream
+numeric HTTP status, allowlisted SDK status and Google ErrorInfo reason, exception
+class, API mode, configured model, and bounded generation settings. The event
+never includes prompts, retrieved portfolio text, response bodies, credentials,
+cookies, visitor identity or arbitrary provider messages. It does not change the
+HTTP error contract or perform retries. `/ready` remains provider-free.
+
+For one live test, use the already deployed Vercel operator access gate and the
+normal portfolio chat UI. Do not call a backend diagnostic route or the legacy
+`/chat` endpoint. Before the approved test window, confirm the operator gate is
+working and ordinary users remain denied; verify the existing Render session,
+assertion, replay, trusted-ingress, bot-verification, admission and budget
+configuration, and check the read-only `usage_admin status` and
+`usage_admin issuance-status` summaries through the approved operator channel.
+Proceed only if the ledger reports paid usage and issuance enabled, all configured
+limits are in force, and an operator has explicitly approved one provider call.
+Do not clear the emergency switch as part of this procedure without that separate
+authorization. Use the existing configured `GEMINI_MAX_OUTPUT_TOKENS` limit,
+which is validated and finite; do not raise it for the test.
+
+Unlock the operator page, complete one fresh Turnstile verification, and submit
+one short question answerable from public portfolio content (for example, ask for
+a concise summary of BundesHost). This exercises the deployed gateway, signed
+assertion, verified session, replay claim, trusted identity, admission, real RAG
+retrieval and the same generation client/configuration used by visitors. Stop
+after one response. Confirm HTTP 200 and a grounded answer in the UI, then inspect
+the aggregate ledger status read-only and confirm the generation-attempt counter
+advanced once. If it fails, do not retry: correlate the sanitized provider event
+with the one test window, preserve the existing emergency controls and use its
+status/reason to resolve the provider issue. After either outcome, restore the
+pre-test disabled state promptly using the established operator procedure:
+disable paid usage and issuance in SQLite, switch the chat/session feature flags
+back off, and confirm ordinary users remain denied. A successful direct SDK probe alone does
+not satisfy this application-path verification.
+
+This procedure is manual and operator-authorized; no live provider call is part
+of startup, readiness, or automated tests. Production success is not claimed
+until the real application-generated answer is observed in the Vercel UI.
+
 ## One-time interrupted-bootstrap recovery
 
 The container entrypoint initializes a missing ledger only when

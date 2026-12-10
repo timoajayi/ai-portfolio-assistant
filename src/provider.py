@@ -1,5 +1,8 @@
 """Provider transport policy and deliberately sanitized error classification."""
 
+import json
+import logging
+
 import httpx
 from google.genai import errors, types
 from src.diagnostics import ChatDeadlineExceeded
@@ -8,6 +11,82 @@ from src.usage import UsageDenied
 
 
 ERROR_DETAIL = "The AI assistant could not generate a response."
+GENERATION_MODEL = "gemini-3.8-flash"
+
+_SDK_ERROR_STATUSES = frozenset({
+    'CANCELLED', 'UNKNOWN', 'INVALID_ARGUMENT', 'DEADLINE_EXCEEDED', 'NOT_FOUND',
+    'ALREADY_EXISTS', 'PERMISSION_DENIED', 'UNAUTHENTICATED', 'RESOURCE_EXHAUSTED',
+    'FAILED_PRECONDITION', 'ABORTED', 'OUT_OF_RANGE', 'UNIMPLEMENTED', 'INTERNAL',
+    'UNAVAILABLE', 'DATA_LOSS',
+})
+_PROVIDER_ERROR_TYPES = (
+    errors.APIError, errors.ClientError, errors.ServerError,
+    httpx.ConnectError, httpx.ReadError, httpx.WriteError, httpx.ConnectTimeout,
+    httpx.ReadTimeout, httpx.WriteTimeout, httpx.PoolTimeout,
+    httpx.RemoteProtocolError, httpx.LocalProtocolError, httpx.DecodingError,
+    TimeoutError, ValueError, RuntimeError,
+)
+_REJECTION_REASONS = frozenset({
+    'API_KEY_INVALID', 'API_KEY_EXPIRED', 'API_KEY_SERVICE_BLOCKED',
+    'API_KEY_HTTP_REFERRER_BLOCKED', 'API_KEY_IP_ADDRESS_BLOCKED',
+    'SERVICE_DISABLED', 'BILLING_DISABLED', 'CONSUMER_INVALID',
+    'ACCESS_TOKEN_SCOPE_INSUFFICIENT', 'MODEL_NOT_FOUND', 'MODEL_ACCESS_DENIED',
+    'QUOTA_EXCEEDED',
+})
+
+
+def _structured_rejection_reason(error):
+    """Extract only a narrowly allowlisted Google ErrorInfo reason."""
+    if not isinstance(error, errors.APIError) or type(error.details) is not dict:
+        return None
+    envelope = error.details.get('error', error.details)
+    if type(envelope) is not dict:
+        return None
+    details = envelope.get('details', [])
+    if type(details) is not list or len(details) > 16:
+        return None
+    reasons = set()
+    for item in details:
+        if type(item) is not dict or item.get('@type') != 'type.googleapis.com/google.rpc.ErrorInfo':
+            continue
+        reason, domain = item.get('reason'), item.get('domain')
+        if (type(domain) is not str or domain not in ('googleapis.com', 'generativelanguage.googleapis.com')
+                or type(reason) is not str or reason not in _REJECTION_REASONS):
+            return None
+        reasons.add(reason)
+    return next(iter(reasons)) if len(reasons) == 1 else None
+
+
+def log_provider_failure(error, *, operation, client, model, generation_config=None):
+    """Emit bounded metadata only; logging must never replace provider handling."""
+    try:
+        code = error.code if isinstance(error, errors.APIError) else None
+        status = error.status if isinstance(error, errors.APIError) else None
+        mode = getattr(client, 'vertexai', None)
+        record = {
+            'upstream_http_status': code if type(code) is int and 100 <= code <= 599 else None,
+            'sdk_status': status if type(status) is str and status in _SDK_ERROR_STATUSES else None,
+            'exception_class': next((kind.__name__ for kind in _PROVIDER_ERROR_TYPES
+                                     if type(error) is kind), 'Exception'),
+            'operation': operation if operation in ('embedding', 'generation') else 'unknown',
+            'api_mode': 'developer' if mode is False else 'vertex' if mode is True else 'unknown',
+            'rejection_reason': _structured_rejection_reason(error),
+        }
+        if operation == 'generation':
+            record['model'] = model if model == GENERATION_MODEL else 'unknown'
+            config = generation_config if type(generation_config) is dict else {}
+            level = config.get('thinking_level')
+            output = config.get('max_output_tokens')
+            record['generation_config'] = {
+                'max_output_tokens': output if type(output) is int and 1 <= output <= 65536 else None,
+                'thinking_level': level if level in ('LOW', 'MEDIUM', 'HIGH') else None,
+                'automatic_continuation': (config.get('automatic_continuation')
+                                           if type(config.get('automatic_continuation')) is bool else None),
+                'temperature': None,  # The application intentionally leaves temperature unset.
+            }
+        logging.getLogger('portfolio.api').warning(json.dumps(record))
+    except Exception:
+        pass  # A diagnostic sink failure must not replace the provider failure.
 
 
 def http_options(timeout_ms: int, *, network_policy: str = "auto") -> types.HttpOptions:

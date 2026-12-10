@@ -20,7 +20,8 @@ from src.index_store import IndexValidationError
 from src.embeddings import close_client as close_embedding_client
 from src.diagnostics import phase
 from src.config import Settings, configured_frontend_origins
-from src.provider import ERROR_DETAIL, classify_failure, generation_metadata, http_options, response_text
+from src.provider import (ERROR_DETAIL, GENERATION_MODEL, classify_failure, generation_metadata,
+                          http_options, log_provider_failure, response_text)
 from src.reliability import ChatControls, ChatProtectionMiddleware, VerifiedSessionBrowserBoundary, logger
 from src.usage import UsageLedger, UsageDenied, chat_usage, paid_call
 from src.bot_verification import (TurnstileAdapter, VerifiedSessionService, VerificationError,
@@ -49,7 +50,10 @@ def get_generation_client():
     global client
     with phase("generation_client_initialization"), _client_lock:
         if client is None:
+            # The configured key and deployment contract use the Gemini Developer API.
+            # Pin this explicitly so ambient SDK environment defaults cannot redirect it.
             client = genai.Client(
+                vertexai=False,
                 api_key=api_key, http_options=http_options(
                     settings.generation_timeout_ms, network_policy=settings.gemini_network_policy
                 )
@@ -303,15 +307,29 @@ Visitor question:
 """
 
         with phase("generation"):
-            response = paid_call("generation", lambda: get_generation_client().models.generate_content(
-                model="gemini-3.8-flash",
-                contents=prompt,
-                config={
-                    "automatic_continuation": False,
-                    "max_output_tokens": settings.max_output_tokens,
-                    "thinking_config": {"thinking_level": settings.thinking_level},
-                },
-            ))
+            generation_config = {
+                "automatic_continuation": False,
+                "max_output_tokens": settings.max_output_tokens,
+                "thinking_config": {"thinking_level": settings.thinking_level},
+            }
+
+            def generate():
+                generation_client = None
+                try:
+                    generation_client = get_generation_client()
+                    return generation_client.models.generate_content(
+                        model=GENERATION_MODEL, contents=prompt, config=generation_config,
+                    )
+                except Exception as error:
+                    log_provider_failure(error, operation='generation', client=generation_client,
+                        model=GENERATION_MODEL, generation_config={
+                            'automatic_continuation': False,
+                            'max_output_tokens': settings.max_output_tokens,
+                            'thinking_level': settings.thinking_level,
+                        })
+                    raise
+
+            response = paid_call("generation", generate)
 
         with phase("response_preparation"):
             http_request.state.chat_diagnostics.record_generation(generation_metadata(response))

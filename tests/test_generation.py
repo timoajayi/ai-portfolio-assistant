@@ -10,7 +10,8 @@ from types import SimpleNamespace
 from unittest.mock import patch
 
 from fastapi.testclient import TestClient
-from google.genai import types
+from google.genai import errors, types
+import httpx
 
 from src.config import Settings
 from src.diagnostics import ChatDiagnostics
@@ -269,6 +270,103 @@ class GenerationConfigurationTests(OfflineTestCase):
                     Settings.from_env()
                 self.assertNotIn(value or "PRIVATE", str(error.exception))
         self.client_factory.assert_not_called()
+
+
+class GenerationProviderDiagnosticTests(ReliabilityTestCase):
+    def test_upstream_rejections_report_only_allowlisted_generation_metadata(self):
+        cases = (
+            (400, 'INVALID_ARGUMENT', 502, 'API_KEY_INVALID'),
+            (401, 'UNAUTHENTICATED', 502, None),
+            (403, 'PERMISSION_DENIED', 502, 'BILLING_DISABLED'),
+            (404, 'NOT_FOUND', 502, 'MODEL_ACCESS_DENIED'),
+            (429, 'RESOURCE_EXHAUSTED', 503, 'QUOTA_EXCEEDED'),
+            (500, 'INTERNAL', 502, None),
+        )
+        private = 'PRIVATE-KEY-PROMPT-RESPONSE-HEADER-MARKER'
+        for code, sdk_status, expected_http, reason in cases:
+            with self.subTest(code=code):
+                details = [] if reason is None else [{
+                    '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                    'domain': 'googleapis.com', 'reason': reason, 'metadata': {'private': private},
+                }]
+                error = errors.ClientError(code, {'error': {
+                    'status': sdk_status, 'message': private, 'details': details,
+                }})
+                self.models.generate_content.side_effect = error
+                with patch('src.reliability.logger.warning') as warning:
+                    response = self.post()
+                self.models.generate_content.side_effect = None
+                self.assertEqual(response.status_code, expected_http)
+                self.assertEqual(response.json(), {'detail': ERROR_DETAIL})
+                warning.assert_called_once()
+                event = json.loads(warning.call_args.args[0])
+                self.assertEqual(event, {
+                    'upstream_http_status': code, 'sdk_status': sdk_status,
+                    'exception_class': 'ClientError', 'operation': 'generation',
+                    'api_mode': 'unknown', 'rejection_reason': reason,
+                    'model': 'gemini-3.8-flash',
+                    'generation_config': {'max_output_tokens': 1024, 'thinking_level': 'LOW',
+                                          'automatic_continuation': False, 'temperature': None},
+                })
+                serialized = json.dumps(event) + str(warning.call_args)
+                for value in (private, self.legacy_headers['Authorization'], 'Docker?',
+                              'Retrieved portfolio context', 'offline-test-key-not-a-secret'):
+                    self.assertNotIn(value, serialized)
+
+    def test_transport_timeout_has_no_invented_http_status_and_sink_failure_is_safe(self):
+        self.models.generate_content.side_effect = httpx.ReadTimeout('PRIVATE-TRANSPORT-MARKER')
+        with patch('src.reliability.logger.warning') as warning:
+            response = self.post()
+        self.assertEqual(response.status_code, 504)
+        warning.assert_called_once()
+        event = json.loads(warning.call_args.args[0])
+        self.assertIsNone(event['upstream_http_status'])
+        self.assertIsNone(event['sdk_status'])
+        self.assertEqual(event['exception_class'], 'ReadTimeout')
+        self.assertEqual(event['operation'], 'generation')
+        self.assertEqual(event['generation_config']['max_output_tokens'], 1024)
+        self.assertNotIn('PRIVATE-TRANSPORT-MARKER', str(warning.call_args))
+
+        self.models.generate_content.side_effect = errors.ClientError(
+            403, {'error': {'status': 'PERMISSION_DENIED', 'message': 'PRIVATE'}})
+        with patch('src.reliability.logger.warning', side_effect=RuntimeError('PRIVATE-SINK')):
+            response = self.post()
+        self.assertEqual(response.status_code, 502)
+        self.assertEqual(response.json(), {'detail': ERROR_DETAIL})
+
+    def test_client_initialization_failure_is_sanitized(self):
+        def factory(**kwargs):
+            if kwargs['http_options'].timeout == 10000:
+                return self.provider
+            raise RuntimeError('PRIVATE-CLIENT-INITIALIZATION')
+
+        self.client_factory.side_effect = factory
+        with patch('src.reliability.logger.warning') as warning:
+            response = self.post()
+        self.assertEqual(response.status_code, 500)
+        warning.assert_called_once()
+        event = json.loads(warning.call_args.args[0])
+        self.assertEqual(event['operation'], 'generation')
+        self.assertEqual(event['exception_class'], 'RuntimeError')
+        self.assertEqual(event['api_mode'], 'unknown')
+        self.assertNotIn('PRIVATE-CLIENT-INITIALIZATION', str(warning.call_args))
+        self.models.generate_content.assert_not_called()
+
+    def test_non_allowlisted_rejection_and_exception_values_are_not_logged(self):
+        private = 'PRIVATE-REASON-AND-MESSAGE'
+        self.models.generate_content.side_effect = errors.ClientError(400, {'error': {
+            'status': private, 'message': private, 'details': [{
+                '@type': 'type.googleapis.com/google.rpc.ErrorInfo',
+                'domain': 'googleapis.com', 'reason': private,
+            }],
+        }})
+        with patch('src.reliability.logger.warning') as warning:
+            response = self.post()
+        self.assertEqual(response.status_code, 502)
+        event = json.loads(warning.call_args.args[0])
+        self.assertIsNone(event['sdk_status'])
+        self.assertIsNone(event['rejection_reason'])
+        self.assertNotIn(private, str(warning.call_args))
 
     def test_output_budget_boundaries_and_invalid_values(self):
         for value in ("1", "65536"):
