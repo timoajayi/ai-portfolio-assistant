@@ -1,5 +1,19 @@
 # Offline regression tests
 
+## Production evidence versus test evidence
+
+On 2026-12-10, the operator verified a real answer through the deployed
+Vercel-to-Render assistant and verified persistent usage accounting and both
+SQLite emergency controls. The verified image and source commit are recorded in
+[`docs/production-integration.md`](../docs/production-integration.md). That live
+observation is separate from this offline suite: automated tests continue to use
+mocked providers and disposable state and do not make paid API calls.
+
+The phase-specific test notes below describe what each suite covered when it was
+introduced. Statements there that production hosting or a later integration did
+not yet exist are historical unless explicitly identified as a limitation of the
+offline tests themselves.
+
 Run from the repository root using the existing environment:
 
 ```sh
@@ -137,17 +151,20 @@ request-bound principals, method/path/encoding/query variants, duplicate headers
 forged capability claims and denial of HTTP administration. HTTP tests run against
 mocked verification transports and temporary ledgers. Scoped internal chat tests
 exercise original-context supervision, TrustedIP/session/global requirements and
-the absence of the future HTTP route. Compatibility-mode regression tests remain
+the absence of a registered FastAPI endpoint. The ASGI HTTP adapter is covered by
+the separate `test_session_chat_http.py` suite. Compatibility-mode tests remain
 unchanged. No real credential, operational database or external provider is used.
 
 `test_session_chat.py` covers the internal service only: disabled configuration,
 gateway/session authentication, absence of trusted ingress, forged IP/header
 claims, strict streamed JSON validation, atomic quotas, RAG reuse, provider guards,
 storage errors, safe logs, and worker-owned cleanup after timeout/cancellation.
-It explicitly verifies `/internal/session-chat` is absent even with the internal
-flag enabled, and that legacy `/chat` remains unchanged. Synthetic `TrustedIP`
-objects do not establish production ingress trust. A subsequent controlled local
-HTTP/session/RAG test succeeded; production ingress and deployment remain unverified.
+It verifies that the internal service itself does not register a FastAPI route,
+even with its service flag enabled, and that legacy `/chat` remains unchanged.
+The separate ASGI adapter adds the reserved HTTP path without a FastAPI/OpenAPI
+operation. Synthetic `TrustedIP` objects do not establish production ingress
+trust. A real production transaction was later observed; see the current
+production integration record.
 
 `test_bot_verification.py` uses mocked HTTPX transports and temporary version 5
 ledgers. It covers strict provisional provider policy, TLS/retry/redirect settings,
@@ -228,8 +245,9 @@ cannot remove replay history. SQL work-budget exhaustion denies admission.
 Migration fixtures start from actual version 5 and preserve daily/monthly/provider
 counts, active reservations, session/issuance/IP records, all bot-proof states and
 both emergency controls. Version 6 tests re-exercise session/IP/global limits and
-provider accounting. Startup still does not migrate, and no session-chat HTTP
-route is registered. Neither providers nor operational storage are used.
+provider accounting. Startup still does not migrate. The session-chat adapter is
+ASGI middleware rather than a registered FastAPI route. Neither providers nor
+operational storage are used by these tests.
 
 Run locally with existing network guards:
 
@@ -296,8 +314,9 @@ Existing authentication and deadline tests remain unchanged. Reserved-path handl
 preserves existing wrong-credential denials when HTTP execution is disabled.
 The release-context regression suite checks the expanded runtime import allowlist
 without building Docker or regenerating embeddings. See `docs/session-chat-http.md`.
-Live ingress provenance, proxy framing and public deployment readiness are not
-established by these offline tests.
+These offline tests do not establish live ingress provenance, hosting proxy
+behavior, or production readiness by themselves. One successful production
+transaction was verified separately as noted at the top of this file.
 
 
 ### Production legacy isolation and identity boundary
@@ -313,9 +332,10 @@ retained. Anonymous local legacy execution is no longer supported.
 The full suite runs using temporary ledgers and mocked providers. Existing
 frontend identity-provider and backend resolver negative tests still cover
 missing providers, policy mismatch, identity mismatch, forwarding spoofing and
-sealed context requirements. No fixture proves Vercel/Railway ingress provenance.
-See `docs/production-trust-boundary.md` for evidence still required before any
-production resolver or public activation. Docker coverage here is static only.
+sealed context requirements. No fixture independently proves Vercel/Render
+hosting guarantees; one production request validates the deployed path for that
+transaction. See `docs/production-trust-boundary.md` for the current trust model.
+Docker coverage in this test section is static only.
 
 ### Isolated local development integration
 
@@ -325,6 +345,6 @@ schema6 SQLite, mocked Siteverify transport and mocked Gemini preserve verified
 issuance, secure cookie attributes, signing/replay, accounting and RAG checks.
 `node --test tests/local_frontend.test.mjs` covers local peer, origin/header,
 private profile and hosted-mode rejection. See `docs/local-development.md` for
-commands, the operator-confirmed local browser/TLS/live-provider result, and the
-remaining unverified production deployment/ingress requirements. Automated tests
+local commands and browser/TLS evidence. Production deployment was verified
+separately as documented in `docs/production-integration.md`. Automated tests
 continue to use mocked providers and disposable state.

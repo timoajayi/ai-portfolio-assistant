@@ -1,144 +1,168 @@
-# Render composition for the Vercel gateway
+# Production integration: Vercel gateway to Render FastAPI
 
-Implemented and offline tested; not deployed or production verified. No activation
-flags, real environment files, schemas, index or model configuration were changed.
+## Verified status
 
-## Initialization
+On 2026-12-10, the deployed portfolio assistant returned a real answer to a
+portfolio question through the production website. The operator also verified
+persistent usage accounting and both SQLite emergency controls. The verified
+backend source commit is `0fafcd782d6dc6d1c1b78018e488f3ee34ff9833`; the
+corresponding immutable image is
+`ghcr.io/timoajayi/ai-portfolio-assistant@sha256:0b3836412c6e9817a53488bd8e2f7661049d817c1bbe2960dd2bec3cabc4dff3`.
 
-The existing FastAPI lifespan composes session chat only when the existing HTTP
-feature is enabled and no trusted pipeline was already supplied. Disabled startup
-never composes it. Existing explicit loopback development composition is retained.
-Missing/invalid production configuration fails startup with a sanitized error.
+This is evidence that one end-to-end production request completed. It is not a
+load test or a guarantee of future provider availability. No secret values or
+production environment dumps belong in this document. The actual current Vercel
+operator-gate setting is separate from this backend verification and must be
+checked in Vercel when determining whether access is open to all visitors.
 
-`src/production_chat.py` requires Render's server-side runtime marker, production
-policy, disabled legacy execution, existing scoped authentication and session/IP
-gates. It pins issuer, audience, key ID, active validity window, chat credential ID
-and the fixed `vercel-direct-v1` ingress policy. It reuses SessionChatService,
-GatewayAssertionVerifier, GatewayReplayService, AuthenticatedSessionChatService and
-UsageLedger. Existing storage is validated; it is not created, migrated, repaired
-or enabled. Emergency disable remains enforced by admission, not bypassed at startup.
+## Request architecture
 
-The resolver is an explicit delegation to the approved Vercel deployment, after
-scoped authentication, signed body/session/IP/policy validation and durable replay
-consumption. A signature alone grants no identity authority. Render's proxy/socket
-address is not the visitor. Compromise of the approved gateway or its credentials
-requires revocation/rotation and is outside what forwarded headers can solve.
+```text
+Browser
+  -> Vercel POST /api/chat/session
+  -> scoped session-issuance credential and server-side Cloudflare Siteverify
+  -> verified session token in Secure, HttpOnly, SameSite=Strict cookie
+  -> Vercel POST /api/chat
+  -> operator/access gate, browser request validation, scoped chat credential
+  -> signed assertion binding method, path, exact body bytes, session, identity,
+     gateway authority, signing key, and ingress policy
+  -> Render POST /internal/session-chat
+  -> scoped authentication and assertion verification
+  -> durable SQLite replay claim
+  -> production trusted-identity resolver
+  -> verified-session, session/IP/global budget, concurrency and emergency gates
+  -> existing RAG retrieval and bounded Gemini embedding/generation
+  -> sanitized {"answer":"..."} response
+```
 
-Render documents adding `x-forwarded-for` ([Render edge behavior](https://render.com/articles/how-render-handles-ddos-attacks)).
-Only when this production resolver is composed, that field is discarded after
-original header bounds/validation. It never changes the assertion or per-IP digest.
-Other forbidden identity headers remain rejected. A spoofed transport address
-cannot repair invalid credentials/signatures or bypass session/rate/budget controls.
-Actual Render headers must still be checked before public activation.
+The production flow reuses `SessionChatService` and the existing shared RAG and
+provider worker. It does not dispatch through legacy `POST /chat`. The adapter is
+implemented as ASGI middleware around FastAPI, so it does not appear as a normal
+FastAPI/OpenAPI route. Backend production composition is in
+`src/production_chat.py`; the HTTP contract and failure behavior are documented
+in [session-chat-http.md](session-chat-http.md).
 
-## Environment variable names
+## Authentication and visitor identity
 
-Render supplies `RENDER` ([runtime variables](https://render.com/docs/environment-variables)).
-Composition reads these operator-controlled names, matching the frontend:
+`src/production_chat.py` composes the existing capability authenticator,
+gateway-assertion verifier, schema-6 replay service, trusted identity resolver,
+and session-chat service. The server-controlled authority mapping binds the
+credential identity, issuer, audience, allowed signing keys, capability, and
+`vercel-direct-v1` ingress policy. Assertions bind the canonical visitor identity
+to the exact request and session. A signature by itself is not visitor-IP proof.
 
-- `GATEWAY_ASSERTION_ISSUER`, `GATEWAY_ASSERTION_AUDIENCE`, `GATEWAY_ASSERTION_KEY_ID`
-- `GATEWAY_ASSERTION_KEY`, `GATEWAY_ASSERTION_KEY_NOT_BEFORE`, `GATEWAY_ASSERTION_KEY_NOT_AFTER`
-- `GATEWAY_INGRESS_POLICY`
+The Render runtime peer is the gateway/proxy, not the browser. The production
+resolver applies the approved Vercel delegation and handles the known Render
+forwarding-header behavior without treating arbitrary browser-supplied identity
+headers as authority. It fails closed on policy or identity mismatch. The
+successful production request verified this configured path for that request;
+it does not establish a general guarantee for changed proxy chains, alternate
+domains, or future hosting configuration. Such changes require renewed ingress
+review.
 
-The key is canonical unpadded base64url for independent 32–64 random bytes. Validity
-bounds are canonical integer Unix seconds; the active key must be valid at startup.
-The fixed ingress policy authorizes only directly hosted Vercel production ingress.
-Existing settings remain required; their enablement defaults are unchanged:
+The frontend and backend use separate scoped credentials for session issuance
+and chat. Secrets, signing keys, HMAC keys, session tokens, and Turnstile proofs
+must remain in their respective server-side secret stores. The production
+legacy policy keeps `POST /chat` unavailable for execution and there is no
+credential fallback from the internal session-chat path.
 
-- `BACKEND_DEPLOYMENT_POLICY`, `LEGACY_CHAT_ENABLED`
-- `STAGING_AUTH_ENABLED`, `STAGING_AUTH_TOKEN`, `CAPABILITY_AUTH_ENABLED`
-- `VERIFIED_SESSION_AUTH_TOKEN`, `SESSION_CHAT_AUTH_TOKEN`
-- `VERIFIED_SESSION_CREDENTIAL_ID`, `SESSION_CHAT_CREDENTIAL_ID`
-- `SESSION_CHAT_ENABLED`, `SESSION_CHAT_HTTP_ENABLED`, `SESSION_ADMISSION_ENABLED`
-- `IP_ADMISSION_ENABLED`, `IP_RATE_HMAC_KEY`, `IP_ADMISSION_MINUTE_LIMIT`, `IP_ADMISSION_DAY_LIMIT`
-- `SESSION_ADMISSION_MINUTE_LIMIT`, `SESSION_ADMISSION_HOUR_LIMIT`
-- `SESSION_ISSUANCE_ENABLED`, `SESSION_LIFETIME_SECONDS`, `SESSION_ISSUANCE_MINUTE_LIMIT`, `SESSION_ISSUANCE_DAY_LIMIT`, `SESSION_MAX_LIVE`
-- `BOT_VERIFICATION_ENABLED`, `BOT_PROVIDER_SECRET`, `BOT_ALLOWED_HOSTNAMES`, `BOT_EXPECTED_ACTION`
-- `USAGE_LEDGER_PATH`, `USAGE_DAILY_LIMIT`, `USAGE_MONTHLY_LIMIT`, `USAGE_MAX_CONCURRENT`, `USAGE_SQLITE_BUSY_MS`
-- `CHAT_DEADLINE_SECONDS`, `CHAT_MAX_CONCURRENT`, `STAGING_BUDGET_REQUESTS`, `STAGING_BUDGET_WINDOW_SECONDS`
-- `GOOGLE_API_KEY` (backend only; existing model/index settings stay unchanged)
+## Feature gates and deployment defaults
 
-Keep bearer roles, assertion key and IP HMAC key independent. Frontend chat bearer
-maps only to session chat; issuance bearer maps only to verified-session issuance.
-Legacy bearer has no production execution route. No values or activation commands
-are supplied here. Keep public features disabled pending separate authorization.
+Backend defaults remain fail-closed. Relevant runtime flags include
+`BACKEND_DEPLOYMENT_POLICY=production`, `LEGACY_CHAT_ENABLED=false`,
+`CAPABILITY_AUTH_ENABLED`, `SESSION_CHAT_ENABLED`,
+`SESSION_CHAT_HTTP_ENABLED`, `SESSION_ADMISSION_ENABLED`, `IP_ADMISSION_ENABLED`,
+`SESSION_ISSUANCE_ENABLED`, and `BOT_VERIFICATION_ENABLED`. Their dependency and
+validation rules are enforced by `Settings.from_env()` in `src/config.py`.
+Frontend chat and session issuance also have separate gates; the temporary
+operator-access gate is a distinct frontend control. Source defaults do not
+prove current hosting values. Verify effective production configuration through
+the hosting dashboards or the documented sanitized configuration report; never
+print secrets.
 
-## Remaining deployment verification
+Cloudflare Turnstile is verified server-side for session issuance. The expected
+action is `portfolio_session`; permitted hostnames are an explicit backend
+configuration. The verified session is stored in the existing secure cookie.
+Issuance and chat remain subject to their separate feature flags and durable
+emergency controls.
 
-Confirm approved Vercel ingress overwrite guarantees and direct hosting; HTTPS,
-canonical browser origin, Render transport/header shape and request limits; matching
-secrets, authority/key windows and synchronized clocks; real Turnstile compatibility;
-existing persistent SQLite schema and operational kill switches/quotas. Do not enable
-multiple isolated SQLite ledgers for one deployment-wide budget. No operational DB
-was accessed, no migration run, and no production image built. Release allowlists
-include the new composition module; the local-only launcher stays excluded.
+## RAG knowledge privacy boundary
 
-Offline tests use synthetic credentials, mocked verification/Gemini and disposable
-SQLite. Production composition tests cover startup, config failure, replay, invalid
-assertions/session/scope, limits and ignoring conflicting Render forwarding metadata.
-The existing local HTTPS regression suite remains required and unchanged.
+`data/portfolio.md` is the approved source for professional portfolio facts. The
+matching generated index contains chunk text and embeddings derived from that
+source. It is limited to professional experience, education, technical skills,
+qualifications, and project information. Private CV documents, residential
+addresses, personal telephone numbers, dates of birth, and private reference
+contact details are excluded from both the source and derived index. Index
+validation checks source digest, chunk text/order, model, and dimensions; do not
+edit the generated index independently of its source.
 
-## Controlled operator-only generation verification
+The assistant prompt grounds answers in retrieved portfolio context and directs
+it to report unsupported information as unavailable. This is not a substitute
+for keeping private material out of the retrieval source.
 
-Generation failures emit a `portfolio.api` warning containing only the upstream
-numeric HTTP status, allowlisted SDK status and Google ErrorInfo reason, exception
-class, API mode, configured model, and bounded generation settings. The event
-never includes prompts, retrieved portfolio text, response bodies, credentials,
-cookies, visitor identity or arbitrary provider messages. It does not change the
-HTTP error contract or perform retries. `/ready` remains provider-free.
+## Persistent usage accounting and emergency operation
 
-For one live test, use the already deployed Vercel operator access gate and the
-normal portfolio chat UI. Do not call a backend diagnostic route or the legacy
-`/chat` endpoint. Before the approved test window, confirm the operator gate is
-working and ordinary users remain denied; verify the existing Render session,
-assertion, replay, trusted-ingress, bot-verification, admission and budget
-configuration, and check the read-only `usage_admin status` and
-`usage_admin issuance-status` summaries through the approved operator channel.
-Proceed only if the ledger reports paid usage and issuance enabled, all configured
-limits are in force, and an operator has explicitly approved one provider call.
-Do not clear the emergency switch as part of this procedure without that separate
-authorization. Use the existing configured `GEMINI_MAX_OUTPUT_TOKENS` limit,
-which is validated and finite; do not raise it for the test.
+The production ledger is the schema-6 SQLite database at
+`/var/lib/ai-portfolio-assistant/usage.sqlite3` on Render's persistent disk. The
+container runs as UID/GID `10001:10001`, with one instance and one Uvicorn worker
+for the current SQLite deployment. Normal startup validates the existing ledger;
+`LEDGER_BOOTSTRAP_ONCE` must be false after initial setup. Do not initialize,
+migrate, reset, or replace the operational ledger as part of routine startup.
 
-Unlock the operator page, complete one fresh Turnstile verification, and submit
-one short question answerable from public portfolio content (for example, ask for
-a concise summary of BundesHost). This exercises the deployed gateway, signed
-assertion, verified session, replay claim, trusted identity, admission, real RAG
-retrieval and the same generation client/configuration used by visitors. Stop
-after one response. Confirm HTTP 200 and a grounded answer in the UI, then inspect
-the aggregate ledger status read-only and confirm the generation-attempt counter
-advanced once. If it fails, do not retry: correlate the sanitized provider event
-with the one test window, preserve the existing emergency controls and use its
-status/reason to resolve the provider issue. After either outcome, restore the
-pre-test disabled state promptly using the established operator procedure:
-disable paid usage and issuance in SQLite, switch the chat/session feature flags
-back off, and confirm ordinary users remain denied. A successful direct SDK probe alone does
-not satisfy this application-path verification.
+`USAGE_DAILY_LIMIT`, `USAGE_MONTHLY_LIMIT`, `USAGE_MAX_CONCURRENT`, session/IP
+admission limits, issuance limits, body/message limits, provider timeouts, and
+generation output limits are configured at runtime. README tables document
+repository defaults and accepted ranges, not independently verified current
+Render overrides. Request budgets constrain admitted operations; they are not
+an exact monetary spending cap.
 
-This procedure is manual and operator-authorized; no live provider call is part
-of startup, readiness, or automated tests. Production success is not claimed
-until the real application-generated answer is observed in the Vercel UI.
+Read-only switch checks use the existing CLI:
 
-## One-time interrupted-bootstrap recovery
+```sh
+python -B -m src.usage_admin --database /var/lib/ai-portfolio-assistant/usage.sqlite3 status
+python -B -m src.usage_admin --database /var/lib/ai-portfolio-assistant/usage.sqlite3 issuance-status
+```
 
-The container entrypoint initializes a missing ledger only when
-`LEDGER_BOOTSTRAP_ONCE=true`. If that first bootstrap is interrupted after one or
-more schema migrations, the database can remain at schema 1–5. With the flag still
-explicitly true and no initialization marker, startup may recover only a fully
-validated, supported, emergency-disabled schema 1–5 ledger. It snapshots the
-database using SQLite's backup API, migrates a separate working copy with the
-existing operator migrations, validates schema 6 and the disabled controls, then
-atomically replaces the live database. The original consistent snapshot is retained
-as `usage.sqlite3.recovery-backup` on the persistent disk. The snapshot is never
-overwritten. A failed migration leaves the original database unchanged; leftover
-recovery work files or conflicting state refuse startup for operator review. The
-disk needs temporary capacity for the original plus a backup and working copy;
-insufficient space fails closed without replacing the original.
+To stop new paid work and session issuance, use the existing durable controls:
 
-A marker-present older ledger, enabled ledger, invalid/unsupported ledger, SQLite
-sidecars, invalid IP HMAC key, or missing bootstrap authorization is never migrated.
-Normal startup of a schema-6 ledger does not migrate it. Keep the one-instance,
-one-worker maintenance condition in force during this explicit recovery. Remove
-`LEDGER_BOOTSTRAP_ONCE` (or set it to `false`) after successful initialization and
-verify the retained backup through the approved private backup process before any
-future maintenance; never remove or replace the live database to trigger bootstrap.
+```sh
+python -B -m src.usage_admin --database /var/lib/ai-portfolio-assistant/usage.sqlite3 disable
+python -B -m src.usage_admin --database /var/lib/ai-portfolio-assistant/usage.sqlite3 disable-issuance
+```
+
+To restore operation after an authorized stop, clear the paid-use switch first,
+then the issuance switch:
+
+```sh
+python -B -m src.usage_admin --database /var/lib/ai-portfolio-assistant/usage.sqlite3 enable
+python -B -m src.usage_admin --database /var/lib/ai-portfolio-assistant/usage.sqlite3 enable-issuance
+```
+
+These commands must be run only by an authorized operator in Render Shell. They
+were not run while updating this documentation. A shutdown blocks new work; it
+cannot cancel a provider request already in progress.
+
+## Release, testing, and rollback
+
+The production image is built from the allowlisted release context, includes the
+source-matched 18-chunk index, runs non-root, and is pinned by immutable digest.
+The verified baseline image reference above is the rollback target for this
+release. In a rollback, first disable new paid work/issuance with the ledger
+controls, then configure Render to deploy the immutable image digest. Preserve
+the persistent disk and ledger; keep bootstrap disabled and do not run migrations
+or resets as part of rollback. Re-enable controls only after the restored service
+has been verified and an operator approves it.
+
+Offline regression tests use disposable SQLite, synthetic credentials, mocked
+Siteverify/Gemini calls, and blocked external networking. They validate
+authentication, assertion/body/session binding, durable replay, identity
+resolution, admission, usage accounting, emergency controls, RAG execution,
+response sanitization, and failure behavior. They do not make paid provider
+requests. The production answer reported above is separate live evidence and is
+not recreated by test runs.
+
+Historical phase documents retain the implementation context and test results
+from when each component was introduced. Their then-current deployment status
+is superseded by this document; their descriptions of protocol and failure
+behavior remain applicable where not explicitly changed here.

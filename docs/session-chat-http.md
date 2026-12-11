@@ -1,8 +1,12 @@
-# Disabled internal session-chat HTTP adapter
+# Authenticated internal session-chat HTTP adapter
 
 `POST /internal/session-chat` is implemented as an outer ASGI adapter around the
-existing FastAPI application. **It is disabled by default. Public chat is not
-activated. Production visitor-IP provenance has not been verified.**
+existing FastAPI application. The deployed Vercel-to-Render path returned a real
+portfolio answer on 2026-12-10; the verified backend commit and image are in
+[production integration](production-integration.md). The adapter remains
+disabled by default in source and requires explicit production composition and
+configuration. Repository defaults must not be confused with Render's runtime
+settings. Earlier implementation-phase status notes below are historical.
 
 ## Registration and composition
 
@@ -25,9 +29,10 @@ A flag alone is insufficient. Trusted server composition must provide an actual
 startup. Its immutable settings, application and shared chat controls must match.
 Enabled startup fails without this composition. Requests recheck it and fail
 closed with 503 if it is missing or inconsistent. No environment setting selects
-or creates a resolver, fixture, signing key, pipeline or trusted identity.
-The default application supplies none; this phase cannot run production chat by
-changing a flag alone. No real environment file is changed.
+or creates a fixture, signing key, pipeline or trusted identity. The normal
+Render production lifespan supplies the approved composition; the default
+offline/test application does not. No environment file is part of this source
+documentation.
 
 ## Exact request contract
 
@@ -103,11 +108,13 @@ checks authority/key bindings and exact signed request bindings, commits durable
 schema 6 replay consumption, asks the independently supplied resolver to authorize
 identity, and reuses SessionChatService and the shared worker.
 
-The HTTP adapter never constructs TrustedIP. There is no production resolver in
-this phase. Offline tests inject a resolver that holds explicit synthetic fixture
-identity and checks the authenticated assertion context. That fixture is not in
-the release allowlist and cannot be selected through production configuration.
-Hosting-specific ingress evidence remains a prerequisite for any real use.
+The HTTP adapter never constructs `TrustedIP` from request data. The Render
+production composition supplies the fixed Vercel delegated identity resolver
+after scoped authentication, assertion verification, and replay consumption.
+Offline tests inject a separate resolver holding synthetic fixture identity; that
+fixture is not in the release allowlist and cannot be selected through production
+configuration. The observed production request confirms the configured path for
+that transaction; proxy/domain changes still require a fresh boundary review.
 
 Verified/unexpired/non-revoked sessions and all existing atomic session/IP/global
 budgets, durable concurrency, emergency shutdown and provider-attempt guards
@@ -146,9 +153,9 @@ adapter. The existing worker emits its sanitized structured diagnostics only.
 
 Legacy `/chat`, health/readiness, other route policies and local admin commands
 remain unchanged. Scoped chat credentials cannot authorize legacy `/chat`, and
-legacy credentials cannot authorize this adapter. **Legacy `/chat` is not yet
-claimed to be production-isolated**: its dedicated production exposure policy
-still needs review before a public deployment.
+legacy credentials cannot authorize this adapter. Production deployment policy
+denies legacy `/chat` before provider execution; there is no fallback from this
+adapter. Keep the legacy denial settings in force in Render.
 
 The release-context allowlist includes the adapter and its existing authenticated
 pipeline/assertion/replay imports so packaged API imports remain complete. No
@@ -163,8 +170,9 @@ and invalid composition, authorization, malformed inputs, exact bytes, aliases,
 replay/concurrency, storage, quota/emergency controls, inherited deadlines,
 cleanup, logging and legacy isolation. Existing tests remain required.
 
-Production ingress provenance/resolver approval, actual proxy/HTTP-server framing
-validation, deployment task draining/storage/clock discipline, credential delivery
-and legacy-route isolation remain blockers. No public activation procedure is
-provided. Application limits supplement provider quotas; they are not exact
-monetary spending caps.
+Offline tests do not independently prove hosting-provider ingress guarantees,
+production proxy framing, future clock/storage behavior, or every deployment
+override. The reported real request verifies one successful production traversal
+of this path. Application limits supplement provider quotas; they are not exact
+monetary spending caps. See [production integration](production-integration.md)
+for the current verified baseline and operational limits.

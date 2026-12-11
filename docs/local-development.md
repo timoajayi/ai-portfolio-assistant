@@ -1,12 +1,12 @@
 # Isolated secure local development
 
-The local flow has been verified in a controlled live test: Cloudflare verification
-completed, a verified session was issued (HTTP201), and the assistant answered a
-question about BundesHost using the existing RAG/Gemini pipeline. This verification
-was reported by the operator on 2026-11-14; it is separate from the mocked offline
-regression suite. It does not verify production deployment or production visitor-IP
-provenance. Public chat and normal production feature defaults remain disabled.
-Further live-provider requests still require explicit authorization.
+The local flow was verified in a controlled live test: Cloudflare verification
+completed, a verified session was issued (HTTP 201), and the assistant answered a
+question about BundesHost using the existing RAG/Gemini pipeline. The operator
+reported that result on 2026-11-14. A separate production answer was observed on
+2026-12-10; see [production integration](production-integration.md). This local
+test remains distinct from production verification and from the mocked offline
+regression suite. Normal production feature defaults remain disabled in source.
 
 ## Composition
 
@@ -31,9 +31,10 @@ The launcher binds only `127.0.0.1:3443`, accepts only Host `localhost:3443`, de
 identity from the actual accepted socket, and rejects non-loopback peers. All local
 visitors deliberately share canonical identity `127.0.0.1` and its durable quota.
 This is local operator access, **not production visitor provenance**. Do not put a
-proxy, tunnel, port forward or public listener in front of it. The ordinary Next
-route still has no production identity provider; no environment variable selects
-this provider. The launcher refuses production NODE_ENV and known cloud markers.
+proxy, tunnel, port forward or public listener in front of it. The production
+gateway has a separate server-side Vercel identity provider documented in
+`production-integration.md`; no environment variable selects the local fixture
+provider. The launcher refuses production NODE_ENV and known cloud markers.
 
 `python -m src.local_development` is a separate backend entry point. It composes
 the existing authenticated service with fixed local issuer/audience/policy and a
@@ -204,7 +205,9 @@ Chrome with external providers and chat APIs blocked. The existing installed
 local certificate was used without disabling HTTPS or certificate validation.
 A subsequent controlled live test also verified the Cloudflare widget, server-side
 proof verification, verified-session issuance, and a Gemini/RAG answer about
-BundesHost. Production hosting, ingress identity, and deployment remain unverified.
+BundesHost. Production execution was later verified separately on 2026-12-10;
+see [production integration](production-integration.md). This local test does not
+establish behavior for hosting configurations other than the one locally tested.
 Next's existing Google-font download build dependency remains. The local HTTPS
 launcher forwards only `/_next/hmr` (optionally with Next's `id` query parameter)
 to fixed `127.0.0.1:3000`. The connection requires the exact loopback peer, Host

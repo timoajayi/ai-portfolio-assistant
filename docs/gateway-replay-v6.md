@@ -1,9 +1,11 @@
 # Durable gateway assertion replay claims (schema 6)
 
-This is an internal, offline implementation. No HTTP route imports the replay
-service; no feature flag or production setting is changed. No TrustedIP object
-is created. A successful replay claim alone grants no authentication, session,
-IP admission, global budget or Gemini authority.
+This document records the durable replay component introduced in an earlier
+implementation phase. The current authenticated session-chat ASGI adapter uses
+it in production; an end-to-end production answer was observed on 2026-12-10.
+The protocol details and offline replay tests below remain applicable. A replay
+claim alone grants no authentication, session, IP admission, global budget or
+Gemini authority.
 
 ## Trust boundary and use
 
@@ -158,7 +160,7 @@ unreviewed deletion job. SQLite is suitable for one persistent backend instance
 or coordinated processes on its local disk, not independent replicas with
 separate ephemeral disks or unverified network-filesystem locking.
 
-## Required future HTTP ordering (not implemented)
+## HTTP ordering in the current authenticated pipeline
 
 1. Authenticate the correctly scoped gateway credential.
 2. Verify signature and exact method/path/session/body bindings.
@@ -171,9 +173,11 @@ separate ephemeral disks or unverified network-filesystem locking.
 7. Execute existing RAG/Gemini with provider-attempt guards and deadlines.
 8. Return a sanitized no-store response; never refund a used assertion on error.
 
-There is no legacy `/chat` fallback. Assertion authenticity does not establish
-visitor-IP provenance. HTTP integration and trusted identity transport remain
-blocked pending separate review. Public chat remains disabled.
+There is no legacy `/chat` fallback. Assertion authenticity does not by itself
+establish visitor-IP provenance; the current server-composed resolver must also
+authorize the identity under the configured gateway and ingress policy. The
+production request path completed successfully once as reported in the current
+[production integration record](production-integration.md).
 
 ## Offline verification
 

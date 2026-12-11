@@ -1,6 +1,19 @@
 # AI Portfolio Assistant
 
-Current production integration: see [Stage 1 Vercel / Render composition](docs/production-integration.md). Implementation is offline verified only; public activation and hosting validation remain pending. Older phase reports below are historical.
+## Current production status
+
+On 2026-12-10, the deployed assistant returned a real portfolio answer through
+the production website. The operator also verified persistent usage accounting
+and both SQLite emergency controls. The verified backend source is commit
+`0fafcd782d6dc6d1c1b78018e488f3ee34ff9833`; its immutable image is
+`ghcr.io/timoajayi/ai-portfolio-assistant@sha256:0b3836412c6e9817a53488bd8e2f7661049d817c1bbe2960dd2bec3cabc4dff3`.
+This records a successful production request, not a guarantee of future provider
+availability or a statement about every current Vercel access-gate setting.
+
+See [Vercel / Render production integration](docs/production-integration.md).
+Phase-specific sections below record implementation history; statements about
+features being absent or production still pending describe those earlier phases,
+not the current deployed baseline.
 
 A retrieval-augmented AI assistant that answers questions about my projects, technical skills, engineering experience, and current work using information grounded in my portfolio knowledge base.
 
@@ -45,16 +58,20 @@ Rather than relying only on the language model's general knowledge, the assistan
 ## Architecture
 
 ```text
-Portfolio Visitor
-       |
-       v
-Next.js Portfolio
-       |
-       | POST /chat
-       v
-FastAPI Backend
-       |
-       v
+Browser
+  | same-origin session request + Turnstile proof
+  v
+Next.js /api/chat/session -- server-side Siteverify --> FastAPI session issuer
+  | secure HttpOnly session cookie
+  | same-origin /api/chat request
+  v
+Next.js authenticated gateway
+  | scoped bearer + signed, body/session-bound assertion
+  v
+FastAPI ASGI adapter: POST /internal/session-chat
+  | scoped authentication -> assertion verification -> durable replay claim
+  | trusted identity -> verified session/IP/global admission
+  v
 Query Router
        |
        +-------------------------------+
@@ -78,8 +95,12 @@ Hybrid Retrieval                Project Overview Retrieval
                 Grounded Response
                        |
                        v
-                Portfolio Visitor
+                Browser
 ```
+
+Production chat uses the authenticated internal session-chat adapter, not the
+legacy `POST /chat` handler. The legacy route is denied by the production
+deployment policy.
 
 The system uses two retrieval paths.
 
@@ -116,6 +137,16 @@ The knowledge base contains structured information about:
 - professional background
 - current technical focus
 - languages
+
+#### Knowledge-base privacy boundary
+
+The RAG source and its derived index contain professional portfolio information
+used to answer questions about experience, education, skills, qualifications,
+and projects. They exclude private CV documents, residential addresses, personal
+telephone numbers, dates of birth, and private reference contact details. The
+generated index stores the approved source text alongside vectors; its source
+digest and chunk validation keep it aligned with `data/portfolio.md`. Private CV
+documents are not backend knowledge sources.
 
 ### 2. Chunking
 
@@ -806,8 +837,10 @@ all backend chat execution while leaving verification/issuance configured; omit
 it only for an authorized live chat test. Legacy `/chat` is denied by default.
 
 A controlled local test completed Cloudflare verification, verified-session
-creation, and a Gemini/RAG answer about BundesHost. **Production deployment and
-production visitor identity have not been verified.**
+creation, and a Gemini/RAG answer about BundesHost. A separate production answer
+and production accounting/emergency-control checks were reported on 2026-12-10;
+see the current production status above. This local test is historical local
+evidence, not a substitute for the production observation.
 
 ---
 
@@ -1442,10 +1475,11 @@ Hosting remains responsible for private secrets, HTTPS, a persistent filesystem,
 safe recovery and an independently justified identity source/proxy chain.
 Separate SQLite files across replicas multiply limits; multiple instances need
 shared transactional storage. These engine tests establish no production proxy
-trust. HTTP integration, visitor-IP extraction, real bot verification and public
-activation remain deferred.
+trust. HTTP integration and real bot verification were implemented and exercised
+in the verified production path; these tests alone still do not establish provider
+proxy guarantees or behavior under untested ingress changes.
 
-### Backend bot verification — provisional, disabled by default
+### Historical implementation milestone: backend bot verification
 
 `POST /internal/verified-sessions` is a separate internal server-to-server route.
 It requires existing staging bearer authentication, explicit bot verification
@@ -1592,20 +1626,19 @@ The implemented Next.js gateways privately submit proofs using scoped server
 credentials, validate same-origin/CSRF boundaries, and set a secure HttpOnly
 session cookie without exposing tokens to browser JavaScript. Chat uses the
 session/IP-protected internal route with no legacy fallback. The local composition
-has passed a controlled live test; public deployment remains disabled. Provider/browser metadata collection,
-legal basis, notice, accessibility and retention require review; no GDPR compliance
-claim is made. Leave public access disabled.
+passed a controlled live test before the production integration. Provider/browser
+metadata collection, legal basis, notice, accessibility and retention merit
+appropriate operator review; this project makes no GDPR compliance claim.
 
-### Session chat service — HTTP integration blocked by ingress trust
+### Historical implementation milestone: session chat service
 
-`src/session_chat.py` provides the in-process service used by the separate,
-disabled-by-default HTTP adapter for `POST /internal/session-chat`. The loopback
-local runner explicitly composes that adapter and has passed a controlled live
-test. The normal production entry point has no approved visitor-identity resolver
-and remains fail closed. A shared
-staging bearer, ASGI peer field, forwarded header, JSON IP, or caller-selected
-digest does not establish that trust. Production HTTP integration is outstanding;
-this phase must not be represented as a verified public/session HTTP endpoint.
+`src/session_chat.py` provides the shared in-process worker used by the
+authenticated `POST /internal/session-chat` ASGI adapter and isolated local
+runner. Production composition supplies the delegated identity resolver. The
+production path returned a real answer; it still fails closed when authentication,
+assertion binding, trusted identity, session/IP/global admission, usage limits, or
+either emergency control rejects a request. A gateway signature alone is not
+independent visitor-IP proof.
 
 `SESSION_CHAT_ENABLED` defaults to `false`. Only the exact string `true` permits
 internal execution; invalid spellings fail configuration validation. Enabled
@@ -1614,14 +1647,10 @@ session/IP admission configuration. This does not change or enable
 `BOT_VERIFICATION_ENABLED`, `SESSION_ISSUANCE_ENABLED`, `SESSION_ADMISSION_ENABLED`,
 `IP_ADMISSION_ENABLED`, the frontend `CHAT_ENABLED` flag or any environment file.
 
-Trusted application code can construct `SessionChatService` using the application's
-settings, shared `ChatControls`, FastAPI application, `ChatRequest` model and
-`_chat_worker`. Its `run` method accepts a gateway ASGI scope, an asynchronous
-stream of body bytes and an explicit `TrustedIP` object. This is not an ASGI route
-or callable mounted on the server. No current application handler invokes it.
-The object's type is an internal contract, not proof of safe network identity:
-the future caller must establish identity through a separately authenticated,
-reviewed ingress/transport before constructing it.
+`SessionChatService` remains a reusable in-process service; the production ASGI
+adapter supplies authenticated context and authorized identity before calling
+it. `TrustedIP` is never constructed directly from browser data. See the current
+pipeline documentation for the production resolver composition.
 
 The service requires a POST-shaped scope, exactly one existing gateway bearer
 and canonical `X-Portfolio-Session` token, JSON content type, no query string or
@@ -1647,8 +1676,10 @@ original global admission. Session chat supplies the identity-aware adapter:
 verified-session checks and rolling limits, trusted-IP limits, global day/month
 budgets, durable concurrency and emergency controls are checked and reserved in
 one SQLite transaction before any query embedding or generation. Provider work
-runs outside database transactions. Version 5 is supported; no schema change or
-new migration is introduced by this service.
+runs outside database transactions. At this service's original milestone, the
+ledger was schema 5 and this service introduced no schema change or migration.
+The current production composition uses schema 6 for durable assertion replay;
+see the current production integration and replay documentation.
 
 Routing, hybrid retrieval, portfolio context, generation model/configuration,
 transport timeouts, finish-reason validation and provider-attempt guards are
@@ -1666,21 +1697,18 @@ provider-attempt counters are never refunded. Global emergency disable still
 blocks subsequent provider attempts; session expiration/revocation after an
 already-committed admission retains the previously documented no-refund semantics.
 
-Offline tests use temporary version 5 ledgers, explicit synthetic trusted objects,
-mocked Gemini responses and in-process streams. Passing those tests establishes
-the internal service behavior, **not a production visitor-IP trust boundary**.
-Before an HTTP endpoint can be added, design and verify a distinct trusted-identity
-transport, prevent spoofing/direct-backend bypass, review credential scoping and
-legacy `/chat` isolation, and preserve all existing supervision/body/auth controls.
-The Next.js gateway and chatbot remain unchanged. Public chat remains disabled.
+Offline tests use temporary ledgers, explicit synthetic trusted objects, mocked
+Gemini responses and in-process streams. They establish internal service behavior,
+not hosting-provider guarantees. Production path evidence is recorded separately;
+re-review identity extraction and proxy assumptions after gateway, domain, proxy,
+or trusted identity changes. See `docs/production-trust-boundary.md`.
 
-### Capability authentication — isolated opt-in transition
+### Historical implementation milestone: capability authentication
 
 `CAPABILITY_AUTH_ENABLED` defaults to `false`; only the exact string `true`
-enables the new authorization mode. This phase configures no live credentials,
-does not change environment files, and does not enable any chat, issuance or
-verification feature. The session-chat HTTP route remains unregistered and no
-signed visitor-identity assertions are implemented.
+enables scoped authorization. This section records its original implementation
+phase. The current production deployment uses the scoped credentials and signed
+assertion path documented above; runtime configuration remains operator-managed.
 
 With the mode **off**, existing credential compatibility remains; legacy execution
 now also requires the explicit policy described below. When staging
@@ -1956,12 +1984,14 @@ git diff --check
 Actual image/container checks require a running Docker daemon. A Docker CLI
 without its daemon cannot build or run this package; start Docker separately
 and rerun the commands above. Do not infer image success from unit tests alone.
-The initial package still needs an image vulnerability scan, deployment-region
-connectivity/proxy checks, ingress limits, provider quotas/cost controls, and
-staging measurements. Limits remain process-local; blocked synchronous workers
-and shutdown can require external process recovery. Update pinned image digests
-deliberately for security releases. Reproducibility means pinned build inputs
-and dependencies, not a promise of identical image bytes across architectures.
+Those package checks describe the original release-preparation milestone. The
+production image and successful request are recorded in the current production
+status above. Durable SQLite budgets are shared by the configured single
+instance; the additional peer limiter and worker capacity remain process-local.
+Blocked synchronous workers can outlive an HTTP timeout until they exit. Update
+pinned image digests deliberately for security releases. Reproducibility means
+pinned build inputs and dependencies, not identical image bytes across
+architectures.
 
 ---
 
@@ -1978,17 +2008,16 @@ For the verified local setup, use **https://localhost:3443**. The HTTPS launcher
 reuses the gateway factories, connects only to `127.0.0.1:8001`, and derives the
 explicit development identity from its loopback socket. Do not configure a
 browser-visible backend URL or use legacy `/chat`. The retired public API-URL
-variable is not used by this flow. Production ingress identity remains unresolved;
-ordinary production gateway defaults remain disabled.
+variable is not used by this flow. Production uses the separately composed
+Vercel delegated identity path documented in `docs/production-integration.md`.
 
 ---
 
-## Current Status
+## Historical implementation checklist
 
-The core system is functional locally. The operator confirmed a controlled live
-Cloudflare/session/RAG/Gemini test that answered a question about BundesHost on
-2026-11-14. This is not evidence of production deployment or production ingress
-verification.
+This checklist records the state after the initial local integration milestone.
+It is not the current deployment status; see the production status at the top of
+this README and `docs/production-integration.md`.
 
 Completed:
 
@@ -2009,7 +2038,8 @@ Completed:
 - Next.js portfolio integration
 - conversational frontend interface
 
-Deployment remains to be completed.
+The initial deployment checklist was later completed. The production response
+reported on 2026-12-10 is separately recorded above.
 
 ---
 
@@ -2050,20 +2080,21 @@ above. There is no automatic repair, refund or replay cleanup.
 
 See [gateway replay and version 6 migration](docs/gateway-replay-v6.md) for the
 schema, exact digest, prerequisites, failure/rollback procedure, clock assumptions,
-permanent retention, storage limits and required future HTTP ordering. See also
+permanent retention, storage limits and its use in the current HTTP pipeline. See also
 [assertion protocol](docs/gateway-assertions-v1.md). A synchronized trusted clock,
 persistent local storage and one coordinated ledger remain deployment requirements.
-Replay protection is disconnected from public access; no activation settings were
-changed in this phase.
+Replay protection is a required gate in the authenticated production pipeline;
+this earlier component phase did not change activation settings.
 
-### Authenticated internal session-chat pipeline
+### Historical implementation milestone: authenticated internal session-chat pipeline
 
 `src/authenticated_session_chat.py` composes existing scoped session-chat bearer
 authentication, exact signed request binding, durable schema 6 replay consumption,
 an explicitly injected trusted identity resolver and `SessionChatService`.
 An immutable server-controlled authority mapping binds credential identity to
 issuer, audience, signing key IDs, capability and ingress policy. No request
-header chooses this mapping. No new HTTP route or public activation is added.
+header chooses this mapping. The outer ASGI adapter and production composition
+are now documented in the current HTTP and production integration references.
 
 Replay is consumed before resolver/session admission; downstream rejection,
 timeout, cancellation and lost responses do not refund it. The existing atomic
@@ -2071,21 +2102,18 @@ session/IP/global limits and provider guards remain authoritative. One monotonic
 deadline includes preprocessing, replay and resolver work and is inherited by the
 existing worker; blocked synchronous work keeps its capacity until actual exit.
 
-There is no default identity resolver. A signed IP alone is insufficient:
-trusted server composition must supply independently verified ingress evidence
-bound to the authenticated assertion context before TrustedIP can be created.
-Offline tests use explicit synthetic fixture evidence only. **This phase does not
-prove production visitor-IP provenance and does not activate public chat.**
+There is no default identity resolver. The Render production composition supplies
+the approved Vercel delegation; offline tests use separate synthetic fixture
+evidence. The successful production request confirms that configured path for
+one transaction, not arbitrary future proxy configurations.
 
 See [internal pipeline contract](docs/authenticated-session-chat.md) for interfaces,
-resolver obligations, deadline propagation, failure ordering, offline tests and
-remaining hosting/HTTP integration requirements. Existing real configuration,
-frontend, cookies, credentials, schema migrations and endpoint registration remain
-unchanged.
+resolver obligations, deadline propagation, failure ordering and offline tests.
+See `docs/production-integration.md` for current deployment status.
 
-### Disabled internal HTTP session-chat adapter
+### Internal HTTP session-chat adapter
 
-`POST /internal/session-chat` now has an outer ASGI adapter that delegates to the
+`POST /internal/session-chat` uses an outer ASGI adapter that delegates to the
 existing authenticated pipeline. No FastAPI/OpenAPI route is registered. It
 remains disabled by default through `SESSION_CHAT_HTTP_ENABLED=false`; only exact
 `true` passes configuration, and existing scoped/session/IP feature requirements
@@ -2103,13 +2131,12 @@ remaining overall deadline. The same monotonic deadline covers upload through
 response preparation, with existing worker-owned cleanup and no replay refunds.
 
 See [HTTP adapter contract](docs/session-chat-http.md) for limits, failure behavior,
-offline tests and composition requirements. **Production visitor-IP trust remains
-unverified; public chat is not activated.** Legacy `/chat` retains only its explicitly authenticated staging behavior and is
-denied by default production policy; production network configuration still needs review. No real
-configuration, frontend, operational database or cloud resource is changed.
+and offline tests. The production request path has returned a real answer; offline
+fixtures do not independently establish hosting-provider guarantees. Legacy
+`/chat` retains authenticated staging behavior and is denied by production policy;
+the secure route has no legacy fallback.
 
-
-### Production identity boundary and legacy execution policy (Phase 6B-4G-3)
+### Historical implementation milestone: production identity boundary and legacy execution policy
 
 The default `BACKEND_DEPLOYMENT_POLICY=production` and `LEGACY_CHAT_ENABLED=false`
 deny legacy `/chat` before admission or provider execution. Production policy
@@ -2120,17 +2147,13 @@ execution and `/chat/` redirect compatibility are intentionally removed. Scoped
 credentials never fall back to the legacy credential. Real environment files
 were not changed.
 
-Vercel/Railway remain unverified candidates. Neither forwarding headers, network
-peer nor a gateway signature proves original visitor provenance. Both production
-identity implementations remain absent and fail closed. No public feature was
-activated. See [the trust-boundary review](docs/production-trust-boundary.md) for
-the diagram, delegated identity model, evidence gates, configuration review,
-operator compatibility impact and deployment blockers. The Dockerfile's explicit
-module list and `.dockerignore` now match the allowlisted release manifest. A
-network-disabled scratch export verified Docker's actual context filtering and
-release checksums with all 18 index chunks. A full application image build, runtime
-verification and vulnerability scan remain outstanding; no production deployment
-has been tested.
+The original review treated Vercel/Railway as provisional and had no production
+identity composition. The deployed architecture is now Vercel/Render, and the
+delegated resolver and authenticated HTTP adapter are present. A real production
+answer was observed on 2026-12-10; see the current [trust-boundary review](docs/production-trust-boundary.md)
+and [production integration record](docs/production-integration.md). Earlier
+release-context checks remain historical evidence, not a current vulnerability
+assessment.
 
 ### Isolated local assistant runner
 
@@ -2139,6 +2162,6 @@ launcher and dedicated FastAPI composition. They reuse the existing gateway,
 assertion/replay, verified-session, admission and RAG code without changing
 production defaults or frontend source. Init creates separate private development
 state with both emergency switches disabled. Live provider use requires separate
-explicit authorization. Mocked cross-language integration and one controlled
-live Cloudflare/session/RAG/Gemini question about BundesHost have been verified
-locally; production deployment has not been tested.
+explicit authorization. Mocked cross-language integration and a controlled local
+live-provider question were verified during development. A separate real
+production answer was observed on 2026-12-10; see `docs/production-integration.md`.
